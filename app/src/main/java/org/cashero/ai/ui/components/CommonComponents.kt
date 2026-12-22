@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +41,8 @@ import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
+
+val LocalPrivacyMode = compositionLocalOf { false }
 
 @Composable
 fun CasheroCard(
@@ -174,13 +177,17 @@ fun CategoryIconBadge(
 fun ExpenseRow(
     expense: Expense,
     currency: String,
+    onClick: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val category = ExpenseCategory.fromLabel(expense.category)
+    val hidden = LocalPrivacyMode.current
+    val walletText = expense.wallet.ifBlank { "Cash" }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -195,25 +202,28 @@ fun ExpenseRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "${category.label} · ${expense.date}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CasheroTheme.colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (expense.tags.isNotEmpty() || expense.recurringId != null) {
+            Text(
+                text = "${category.label} · $walletText · ${expense.date}",
+                style = MaterialTheme.typography.bodySmall,
+                color = CasheroTheme.colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (expense.tags.isNotEmpty() || expense.recurringId != null || expense.splitOwedMinor > 0L) {
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (expense.splitOwedMinor > 0L && !expense.splitSettled) {
+                        StatusPill(
+                            "Owed ${MoneyUtils.shortOrMask(expense.splitOwedMinor, currency, hidden)}",
+                            CasheroTheme.colors.yellow
+                        )
+                    } else if (expense.splitOwedMinor > 0L) {
+                        StatusPill("Settled", CasheroTheme.colors.green)
+                    }
                     if (expense.recurringId != null) {
                         StatusPill("Recurring", CasheroTheme.colors.teal)
                     }
-                    expense.tags.take(3).forEach { tag ->
+                    expense.tags.take(2).forEach { tag ->
                         StatusPill("#$tag", CasheroTheme.colors.accent)
                     }
                 }
@@ -221,7 +231,7 @@ fun ExpenseRow(
         }
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "-${MoneyUtils.formatMinor(expense.amountMinor, currency)}",
+            text = "-${MoneyUtils.formatOrMask(expense.amountMinor, currency, hidden)}",
             style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
             fontWeight = FontWeight.SemiBold,
             color = CasheroTheme.colors.red,

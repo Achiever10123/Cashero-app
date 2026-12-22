@@ -249,6 +249,7 @@ object CsvAndBackupUtils {
             taxPaidMinor = settings.taxPaidMinor,
             includeExpectedTaxIncome = settings.includeExpectedTaxIncome,
             emergencyFundMonthlyTargetMinor = settings.emergencyFundMonthlyTargetMinor,
+            categoryBudgets = settings.categoryBudgets,
         )
         return json.encodeToString(backup)
     }

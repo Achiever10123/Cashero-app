@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "UserProfileSettings": {
+      "title": "User Profile Settings",
+      "description": "Synced financial preferences and budget limits for an authenticated user (PIN secrets remain device-local).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "currency": { "type": "string", "description": "Active ISO currency code." },
+        "profile": { "type": "string", "enum": ["personal", "freelancer"] },
+        "monthlyBudgetMinor": { "type": "integer", "description": "Optional overall monthly budget in minor units." },
+        "categoryBudgets": { "type": "object", "description": "Map of category label to monthly limit in minor units." },
+        "taxReserveRate": { "type": "number", "description": "Tax reserve percentage (0-100)." },
+        "taxPaidMinor": { "type": "integer" },
+        "includeExpectedTaxIncome": { "type": "boolean" },
+        "emergencyFundMonthlyTargetMinor": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "currency", "profile", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "A user-recorded spending transaction.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string" },
+        "category": { "type": "string" },
+        "date": { "type": "string" },
+        "note": { "type": "string" },
+        "tags": { "type": "array" },
+        "recurringId": { "type": "string" },
+        "incomeStreamId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "excludedFromSpending": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "amountMinor", "currency", "category", "date", "createdAt", "updatedAt"]
+    },
+    "Payout": {
+      "title": "Payout",
+      "description": "A monthly salary or payout record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "year": { "type": "integer" },
+        "month": { "type": "integer" },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "year", "month", "amountMinor", "currency", "createdAt", "updatedAt"]
+    },
+    "SavingsGoal": {
+      "title": "SavingsGoal",
+      "description": "A user savings target.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "targetMinor": { "type": "integer" },
+        "savedMinor": { "type": "integer" },
+        "deadline": { "type": "string" },
+        "incomeStreamId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "targetMinor", "savedMinor", "createdAt", "updatedAt"]
+    },
+    "RecurringRule": {
+      "title": "RecurringRule",
+      "description": "A recurring bill or subscription schedule.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string" },
+        "category": { "type": "string" },
+        "frequency": { "type": "string", "enum": ["monthly", "weekly", "yearly"] },
+        "dayOfMonth": { "type": "integer" },
+        "lastLoggedMonthKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "amountMinor", "currency", "category", "frequency", "dayOfMonth", "createdAt", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "A freelancer client record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "defaultCurrency": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "defaultCurrency", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "A freelancer project record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "clientId": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "archived", "createdAt", "updatedAt"]
+    },
+    "IncomeStream": {
+      "title": "IncomeStream",
+      "description": "A freelancer income source.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "type", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "A freelancer client invoice with line items and payments.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "clientId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "incomeStreamId": { "type": "string" },
+        "issuedDate": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "currency": { "type": "string" },
+        "baseExchangeRate": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "sent", "cancelled"] },
+        "lineItems": { "type": "array" },
+        "discountMinor": { "type": "integer" },
+        "taxRate": { "type": "number" },
+        "payments": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "clientId", "issuedDate", "dueDate", "currency", "status", "createdAt", "updatedAt"]
+    },
+    "IncomeRecord": {
+      "title": "IncomeRecord",
+      "description": "A recorded freelance or miscellaneous income payment.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "description": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string" },
+        "date": { "type": "string" },
+        "exchangeRate": { "type": "number" },
+        "baseAmountMinor": { "type": "integer" },
+        "baseCurrency": { "type": "string" },
+        "projectId": { "type": "string" },
+        "incomeStreamId": { "type": "string" },
+        "invoiceId": { "type": "string" },
+        "clientId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "amountMinor", "currency", "date", "baseAmountMinor", "baseCurrency", "createdAt", "updatedAt"]
+    },
+    "FundTransaction": {
+      "title": "FundTransaction",
+      "description": "An emergency fund contribution or withdrawal.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["contribution", "withdrawal"] },
+        "amountMinor": { "type": "integer" },
+        "date": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "amountMinor", "date", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfileSettings" },
+      "description": "User-scoped financial settings and budget limits."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "User-scoped expense ledger."
+    },
+    "/users/{userId}/payouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/Payout" },
+      "description": "User-scoped monthly payouts."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/SavingsGoal" },
+      "description": "User-scoped savings goals."
+    },
+    "/users/{userId}/recurring/{ruleId}": {
+      "schema": { "$ref": "#/entities/RecurringRule" },
+      "description": "User-scoped recurring bill schedules."
+    },
+    "/users/{userId}/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "User-scoped freelancer clients."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "User-scoped freelancer projects."
+    },
+    "/users/{userId}/streams/{streamId}": {
+      "schema": { "$ref": "#/entities/IncomeStream" },
+      "description": "User-scoped freelancer income streams."
+    },
+    "/users/{userId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "User-scoped freelancer invoices."
+    },
+    "/users/{userId}/income/{incomeId}": {
+      "schema": { "$ref": "#/entities/IncomeRecord" },
+      "description": "User-scoped freelancer income payments."
+    },
+    "/users/{userId}/funds/{fundId}": {
+      "schema": { "$ref": "#/entities/FundTransaction" },
+      "description": "User-scoped emergency fund transactions."
+    }
+  }
+}

@@ -120,6 +120,28 @@ object FinanceEngine {
         else -> "At Risk"
     }
 
+    fun computeLoggingStreakDays(expenses: List<Expense>, today: LocalDate = LocalDate.now()): Int {
+        val loggedDates = expenses.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }.toSet()
+        if (loggedDates.isEmpty()) return 0
+        var cursor = if (today in loggedDates) today else today.minusDays(1)
+        var streak = 0
+        while (cursor in loggedDates) {
+            streak++
+            cursor = cursor.minusDays(1)
+        }
+        return streak
+    }
+
+    fun walletTotals(expenses: List<Expense>): List<Pair<String, Long>> =
+        expenses.groupBy { it.wallet.ifBlank { "Cash" } }
+            .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
+            .entries.sortedByDescending { it.value }
+            .map { it.key to it.value }
+
+    fun unsettledSplits(expenses: List<Expense>): List<Expense> =
+        expenses.filter { it.splitOwedMinor > 0L && !it.splitSettled }
+            .sortedByDescending { it.date }
+
     fun median(values: List<Long>): Long {
         if (values.isEmpty()) return 0L
         val sorted = values.sorted()

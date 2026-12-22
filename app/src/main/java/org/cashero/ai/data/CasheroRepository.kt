@@ -167,7 +167,30 @@ class CasheroRepository(private val dao: WorkspaceDao) {
         )
     }
 
+    suspend fun replaceSyncedWorkspace(data: WorkspaceData) {
+        val localMessages = dao.getRecordsByCollection(RecordCollections.ASSISTANT_MESSAGES, isDemo = false)
+        val localNotifs = dao.getRecordsByCollection(RecordCollections.NOTIFICATIONS, isDemo = false)
+        dao.clearWorkspace(isDemo = false)
+        val entities = buildList {
+            data.expenses.forEach { add(WorkspaceRecordEntity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
+            data.payouts.forEach { add(WorkspaceRecordEntity(RecordCollections.PAYOUTS, it.id, false, json.encodeToString(it))) }
+            data.goals.forEach { add(WorkspaceRecordEntity(RecordCollections.GOALS, it.id, false, json.encodeToString(it))) }
+            data.recurring.forEach { add(WorkspaceRecordEntity(RecordCollections.RECURRING, it.id, false, json.encodeToString(it))) }
+            data.clients.forEach { add(WorkspaceRecordEntity(RecordCollections.CLIENTS, it.id, false, json.encodeToString(it))) }
+            data.invoices.forEach { add(WorkspaceRecordEntity(RecordCollections.INVOICES, it.id, false, json.encodeToString(it))) }
+            data.incomeStreams.forEach { add(WorkspaceRecordEntity(RecordCollections.INCOME_STREAMS, it.id, false, json.encodeToString(it))) }
+            data.incomeRecords.forEach { add(WorkspaceRecordEntity(RecordCollections.INCOME_RECORDS, it.id, false, json.encodeToString(it))) }
+            data.projects.forEach { add(WorkspaceRecordEntity(RecordCollections.PROJECTS, it.id, false, json.encodeToString(it))) }
+            data.fundTransactions.forEach { add(WorkspaceRecordEntity(RecordCollections.FUND_TRANSACTIONS, it.id, false, json.encodeToString(it))) }
+            addAll(localMessages)
+            addAll(localNotifs)
+        }
+        if (entities.isNotEmpty()) dao.upsertAll(entities)
+    }
+
     suspend fun hasAnyRecords(isDemo: Boolean): Boolean =
         dao.getRecordsByCollection(RecordCollections.EXPENSES, isDemo).isNotEmpty() ||
-            dao.getRecordsByCollection(RecordCollections.PAYOUTS, isDemo).isNotEmpty()
+            dao.getRecordsByCollection(RecordCollections.PAYOUTS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(RecordCollections.GOALS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(RecordCollections.INCOME_RECORDS, isDemo).isNotEmpty()
 }

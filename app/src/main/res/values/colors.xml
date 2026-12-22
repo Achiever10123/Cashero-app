@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cashero_launch_bg">#071410</color>
+    <color name="cashero_widget_bg">#0E201B</color>
+    <color name="cashero_widget_card">#152E27</color>
+    <color name="cashero_widget_accent">#4BE3A6</color>
+    <color name="cashero_widget_text">#F0FAF6</color>
+    <color name="cashero_widget_muted">#9CC0B3</color>
+</resources>

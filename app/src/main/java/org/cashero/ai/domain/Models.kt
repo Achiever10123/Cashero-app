@@ -75,6 +75,23 @@ enum class ExpenseCategory(
 }
 
 @Serializable
+enum class WalletType(
+    val label: String,
+) {
+    CASH("Cash"),
+    BANK("Bank"),
+    CARD("Card"),
+    SAVINGS("Savings"),
+    MOBILE_MONEY("Mobile Money");
+
+    companion object {
+        val allLabels: List<String> = entries.map { it.label }
+        fun fromLabel(label: String?): WalletType =
+            entries.firstOrNull { it.label.equals(label?.trim(), ignoreCase = true) } ?: CASH
+    }
+}
+
+@Serializable
 data class Expense(
     val id: String,
     val amountMinor: Long,
@@ -87,6 +104,10 @@ data class Expense(
     val incomeStreamId: String? = null,
     val projectId: String? = null,
     val excludedFromSpending: Boolean = false,
+    val wallet: String = "Cash",
+    val splitParticipants: String = "",
+    val splitOwedMinor: Long = 0L,
+    val splitSettled: Boolean = false,
     val demo: Boolean = false,
 )
 
@@ -251,18 +272,31 @@ data class CasheroBackup(
     val taxPaidMinor: Long = 0L,
     val includeExpectedTaxIncome: Boolean = false,
     val emergencyFundMonthlyTargetMinor: Long = 0L,
+    val categoryBudgets: Map<String, Long> = emptyMap(),
 )
 
 data class UserSettings(
-    val theme: String = "light", // light, dark
+    val theme: String = "dark", // light, dark
     val highContrast: Boolean = false,
     val textScale: Float = 1.0f,
     val currency: String = "USD",
     val profile: String = "personal", // personal, freelancer
     val monthlyBudgetMinor: Long? = null,
+    val categoryBudgets: Map<String, Long> = emptyMap(),
+    val notificationsEnabled: Boolean = true,
+    val budgetAlertThresholdPct: Int = 80,
+    val notifyBudgetLimits: Boolean = true,
+    val notifyUnusualSpending: Boolean = true,
+    val notifyRecurringDue: Boolean = true,
+    val notifyGoalsAndPayouts: Boolean = true,
+    val notifyWeeklyCheckin: Boolean = true,
+    val notifyDailyReminder: Boolean = true,
     val onboardingComplete: Boolean = false,
     val demoMode: Boolean = false,
     val pinEnabled: Boolean = false,
+    val biometricEnabled: Boolean = true,
+    val autoLockTimeoutSeconds: Int = 60, // 0 = immediate, -1 = never
+    val hideBalances: Boolean = false,
     val pinHash: String = "",
     val pinSalt: String = "",
     val recoveryPhraseHash: String = "",
@@ -270,6 +304,10 @@ data class UserSettings(
     val taxPaidMinor: Long = 0L,
     val includeExpectedTaxIncome: Boolean = false,
     val emergencyFundMonthlyTargetMinor: Long = 0L,
+    val businessName: String = "",
+    val businessEmail: String = "",
+    val businessAddress: String = "",
+    val paymentDetails: String = "",
 )
 
 data class WorkspaceData(
@@ -290,6 +328,7 @@ data class WorkspaceData(
 data class HistoryFilters(
     val query: String = "",
     val category: String = "",
+    val wallet: String = "",
     val tags: String = "",
     val startDate: String = "",
     val endDate: String = "",

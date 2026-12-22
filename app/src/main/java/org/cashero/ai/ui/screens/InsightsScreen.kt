@@ -20,7 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PieChart
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,11 +69,32 @@ fun InsightsScreen(
     state: CasheroUiState,
     onSelectMonth: (String) -> Unit,
     onSelectYear: (Int) -> Unit,
+    onExportMonthlyPdf: () -> Unit = {},
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Charts", "Compare", "Summary", "Yearly")
 
     Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                MoneyUtils.monthLabel(state.activeMonthKey),
+                style = MaterialTheme.typography.titleSmall,
+                color = CasheroTheme.colors.textSecondary,
+            )
+            Button(
+                onClick = onExportMonthlyPdf,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("PDF Report")
+            }
+        }
         ScrollableTabRow(
             selectedTabIndex = selectedTab,
             containerColor = CasheroTheme.colors.bg,
@@ -125,7 +148,7 @@ private fun ChartsTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { MonthPillRow(monthOptions, monthKey, onSelectMonth) }
@@ -333,7 +356,7 @@ private fun ChartsTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
             }
         }
 
-        item { Spacer(Modifier.height(72.dp)) }
+        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 
@@ -356,7 +379,7 @@ private fun CompareTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { MonthPillRow(monthOptions, monthKey, onSelectMonth) }
@@ -446,7 +469,7 @@ private fun CompareTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
             }
         }
 
-        item { Spacer(Modifier.height(72.dp)) }
+        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 
@@ -464,7 +487,7 @@ private fun SummaryTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
     val monthOptions = remember { MoneyUtils.recentMonthKeys(6).reversed() }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { MonthPillRow(monthOptions, monthKey, onSelectMonth) }
@@ -498,7 +521,7 @@ private fun SummaryTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
                 }
             }
         }
-        item { Spacer(Modifier.height(72.dp)) }
+        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 
@@ -531,7 +554,7 @@ private fun YearlyTab(state: CasheroUiState, onSelectYear: (Int) -> Unit) {
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
@@ -623,7 +646,7 @@ private fun YearlyTab(state: CasheroUiState, onSelectYear: (Int) -> Unit) {
                 }
             }
         }
-        item { Spacer(Modifier.height(72.dp)) }
+        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 

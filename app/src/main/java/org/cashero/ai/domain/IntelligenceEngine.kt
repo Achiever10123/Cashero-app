@@ -131,6 +131,25 @@ object IntelligenceEngine {
             return PendingAssistantAction(type = "budget", amountMinor = amountMinor)
         }
 
+        val catBudgetRegex = Regex(
+            "^(?:set|change|limit)\\s+(?:my\\s+)?([a-zA-Z &]+?)\\s+(?:budget|limit)\\s+(?:to\\s+)?(?:[$€£₹¥₦])?$MONEY$",
+            RegexOption.IGNORE_CASE
+        )
+        catBudgetRegex.find(text)?.let { match ->
+            val rawCat = match.groupValues[1].trim()
+            val matchedCat = ExpenseCategory.entries.firstOrNull {
+                it.label.contains(rawCat, ignoreCase = true) || rawCat.contains(it.label.substringBefore(" &"), ignoreCase = true)
+            }
+            if (matchedCat != null) {
+                val amountMinor = MoneyUtils.toMinorUnits(match.groupValues[2], currency) ?: return null
+                return PendingAssistantAction(
+                    type = "category-budget",
+                    amountMinor = amountMinor,
+                    category = matchedCat.label,
+                )
+            }
+        }
+
         val goalRegex = Regex(
             "^(?:create|add|set up)\\s+(?:a\\s+)?(?:savings\\s+)?goal\\s+(?:to save for\\s+|for\\s+)?(.+?)\\s+(?:with\\s+)?(?:target|of)\\s+(?:[$€£₹¥₦])?$MONEY$",
             RegexOption.IGNORE_CASE
@@ -180,6 +199,7 @@ object IntelligenceEngine {
             "expense" -> "Add $amt for “${action.description}” to ${action.category} on ${action.date}?"
             "income" -> "Record $amt income from “${action.description}” on ${action.date}?"
             "budget" -> "Set your monthly spending budget to $amt?"
+            "category-budget" -> "Set your monthly ${action.category} limit to $amt?"
             "goal" -> "Create the savings goal “${action.goalName}” with a target of $amt?"
             "goal-contribution" -> "Add $amt to the “${action.goalName}” goal?"
             else -> "Apply this change?"
@@ -201,6 +221,48 @@ object IntelligenceEngine {
         }
         val byCat = recent.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.amountMinor } }
         val topCat = byCat.maxByOrNull { it.value }
+
+        // Handle greetings warmly with live financial snapshot + actionable prompts
+        if (Regex("^(hi|hello|hey|yo|good\\s*(morning|afternoon|evening)|sup|howdy)[!.,\\s]*$", RegexOption.IGNORE_CASE).matches(question.trim())) {
+            val monthKey = MoneyUtils.currentMonthKey()
+            val monthSpent = FinanceEngine.monthExpenses(workspace, monthKey).sumOf { it.amountMinor }
+            val monthIncome = FinanceEngine.monthIncomeMinor(workspace, monthKey)
+            val budget = settings.monthlyBudgetMinor
+            val snapshot = when {
+                budget != null && budget > 0L -> {
+                    val left = budget - monthSpent
+                    if (left >= 0L) "You have ${MoneyUtils.formatMinor(left, currency)} left in your monthly budget."
+                    else "You are ${MoneyUtils.formatMinor(-left, currency)} over your monthly budget."
+                }
+                monthIncome > 0L -> "This month you've spent ${MoneyUtils.formatMinor(monthSpent, currency)} out of ${MoneyUtils.formatMinor(monthIncome, currency)} income."
+                else -> "You've spent ${MoneyUtils.formatMinor(monthSpent, currency)} so far this month."
+            }
+            return "Hey there! I'm Cashero Intelligence. $snapshot\n\nTry asking or commanding:\n• \"Add expense 18 for coffee today\"\n• \"Set food budget to 300\"\n• \"How is my budget looking?\"\n• \"What's my financial health score?\""
+        }
+
+        if (Regex("\\b(budget|limit|remaining|left)\\b").containsMatchIn(q)) {
+            val monthKey = MoneyUtils.currentMonthKey()
+            val currExps = FinanceEngine.monthExpenses(workspace, monthKey)
+            val totalSpent = currExps.sumOf { it.amountMinor }
+            val lines = mutableListOf<String>()
+            val monthly = settings.monthlyBudgetMinor
+            if (monthly != null && monthly > 0L) {
+                val pct = ((totalSpent.toDouble() / monthly.toDouble()) * 100.0).roundToInt()
+                val diff = monthly - totalSpent
+                val status = if (diff >= 0L) "${MoneyUtils.formatMinor(diff, currency)} remaining" else "${MoneyUtils.formatMinor(-diff, currency)} over limit"
+                lines += "Monthly budget: ${MoneyUtils.formatMinor(totalSpent, currency)} / ${MoneyUtils.formatMinor(monthly, currency)} ($pct% — $status)."
+            } else {
+                lines += "No overall monthly budget set yet. Say \"Set monthly budget to 1500\" to create one."
+            }
+            settings.categoryBudgets.forEach { (cat, limit) ->
+                if (limit > 0L) {
+                    val spentCat = currExps.filter { it.category == cat }.sumOf { it.amountMinor }
+                    val pct = ((spentCat.toDouble() / limit.toDouble()) * 100.0).roundToInt()
+                    lines += "• $cat: ${MoneyUtils.formatMinor(spentCat, currency)} / ${MoneyUtils.formatMinor(limit, currency)} ($pct%)"
+                }
+            }
+            return lines.joinToString("\n")
+        }
 
         if (q.contains("category") && Regex("(most|highest|top|largest|where)").containsMatchIn(q)) {
             return if (topCat != null) {
@@ -284,14 +346,28 @@ object IntelligenceEngine {
         }
 
         val budget = settings.monthlyBudgetMinor
+        val threshold = settings.budgetAlertThresholdPct / 100.0
         if (budget != null && budget > 0L) {
             val spent = currExps.sumOf { it.amountMinor }
-            if (spent >= budget * 0.8) {
+            if (spent >= budget * threshold) {
                 val pct = ((spent.toDouble() / budget.toDouble()) * 100.0).roundToInt()
                 recs += ContextualRecommendation(
-                    title = "Approaching monthly spending budget",
-                    detail = "$pct% of your ${settings.currency} budget (${MoneyUtils.formatMinor(budget, settings.currency)}) is already used."
+                    title = if (spent >= budget) "Monthly budget exceeded" else "Approaching monthly spending budget",
+                    detail = "$pct% of your ${settings.currency} budget (${MoneyUtils.formatMinor(budget, settings.currency)}) is used."
                 )
+            }
+        }
+
+        settings.categoryBudgets.forEach { (cat, limit) ->
+            if (limit > 0L) {
+                val spentCat = currExps.filter { it.category == cat }.sumOf { it.amountMinor }
+                if (spentCat >= limit * threshold) {
+                    val pct = ((spentCat.toDouble() / limit.toDouble()) * 100.0).roundToInt()
+                    recs += ContextualRecommendation(
+                        title = if (spentCat >= limit) "$cat limit exceeded" else "$cat nearing limit",
+                        detail = "$pct% used (${MoneyUtils.formatMinor(spentCat, settings.currency)} of ${MoneyUtils.formatMinor(limit, settings.currency)})."
+                    )
+                }
             }
         }
 
@@ -405,6 +481,7 @@ object IntelligenceEngine {
 
         return expenses.filter { e ->
             if (filters.category.isNotBlank() && e.category != filters.category) return@filter false
+            if (filters.wallet.isNotBlank() && !e.wallet.equals(filters.wallet, ignoreCase = true)) return@filter false
             if (filters.startDate.isNotBlank() && e.date < filters.startDate) return@filter false
             if (filters.endDate.isNotBlank() && e.date > filters.endDate) return@filter false
             if (minMinor != null && e.amountMinor < minMinor) return@filter false
@@ -418,7 +495,7 @@ object IntelligenceEngine {
                 if (!filterTags.all { ft -> eTags.any { it.contains(ft) } }) return@filter false
             }
             if (keywords.isNotEmpty()) {
-                val haystack = "${e.note} ${e.category} ${e.tags.joinToString(" ")} ${e.date}".lowercase()
+                val haystack = "${e.note} ${e.category} ${e.wallet} ${e.splitParticipants} ${e.tags.joinToString(" ")} ${e.date}".lowercase()
                 if (!keywords.all { haystack.contains(it) }) return@filter false
             }
             true

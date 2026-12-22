@@ -45,14 +45,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.HistoryFilters
 import org.cashero.ai.domain.IntelligenceEngine
 import org.cashero.ai.domain.MoneyUtils
+import org.cashero.ai.domain.WalletType
 import org.cashero.ai.ui.CasheroUiState
 import org.cashero.ai.ui.components.CasheroCard
 import org.cashero.ai.ui.components.EmptyStateView
 import org.cashero.ai.ui.components.ExpenseRow
+import org.cashero.ai.ui.components.LocalPrivacyMode
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
@@ -61,11 +64,13 @@ import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 fun HistoryScreen(
     state: CasheroUiState,
     onUpdateFilters: (HistoryFilters) -> Unit,
+    onEditExpense: (Expense) -> Unit = {},
     onDeleteExpense: (String) -> Unit,
     onExportCsv: () -> Unit,
     onImportCsv: () -> Unit,
 ) {
     val currency = state.settings.currency
+    val hidden = LocalPrivacyMode.current
     val filters = state.historyFilters
     var showAdvanced by remember { mutableStateOf(false) }
 
@@ -78,7 +83,7 @@ fun HistoryScreen(
     val totalMinor = remember(filtered) { filtered.sumOf { it.amountMinor } }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Search & Action Header
@@ -152,6 +157,24 @@ fun HistoryScreen(
                                     selected = filters.category == cat.label,
                                     onClick = { onUpdateFilters(filters.copy(category = if (filters.category == cat.label) "" else cat.label)) },
                                     label = { Text(cat.label.substringBefore(" &")) }
+                                )
+                            }
+                        }
+                        Text("WALLET", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = filters.wallet.isEmpty(),
+                                onClick = { onUpdateFilters(filters.copy(wallet = "")) },
+                                label = { Text("All wallets") }
+                            )
+                            WalletType.entries.forEach { w ->
+                                FilterChip(
+                                    selected = filters.wallet.equals(w.label, ignoreCase = true),
+                                    onClick = { onUpdateFilters(filters.copy(wallet = if (filters.wallet == w.label) "" else w.label)) },
+                                    label = { Text(w.label) }
                                 )
                             }
                         }
@@ -244,7 +267,7 @@ fun HistoryScreen(
                     color = CasheroTheme.colors.textMuted,
                 )
                 Text(
-                    "Total: ${MoneyUtils.formatMinor(totalMinor, currency)}",
+                    "Total: ${MoneyUtils.formatOrMask(totalMinor, currency, hidden)}",
                     style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                     fontWeight = FontWeight.Bold,
                     color = CasheroTheme.colors.red,
@@ -270,6 +293,7 @@ fun HistoryScreen(
                         ExpenseRow(
                             expense = expense,
                             currency = currency,
+                            onClick = { onEditExpense(expense) },
                             onDelete = { onDeleteExpense(expense.id) }
                         )
                         if (idx < filtered.lastIndex) {
@@ -279,7 +303,5 @@ fun HistoryScreen(
                 }
             }
         }
-
-        item { Spacer(Modifier.height(72.dp)) }
     }
 }

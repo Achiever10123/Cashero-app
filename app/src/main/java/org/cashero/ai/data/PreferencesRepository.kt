@@ -7,11 +7,14 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.cashero.ai.domain.UserSettings
 
 private val Context.casheroDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -19,6 +22,8 @@ private val Context.casheroDataStore: DataStore<Preferences> by preferencesDataS
 )
 
 class PreferencesRepository(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     private object Keys {
         val THEME = stringPreferencesKey("theme")
@@ -28,9 +33,21 @@ class PreferencesRepository(private val context: Context) {
         val PROFILE = stringPreferencesKey("profile")
         val HAS_MONTHLY_BUDGET = booleanPreferencesKey("has_monthly_budget")
         val MONTHLY_BUDGET_MINOR = longPreferencesKey("monthly_budget_minor")
+        val CATEGORY_BUDGETS_JSON = stringPreferencesKey("category_budgets_json")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val BUDGET_ALERT_THRESHOLD = intPreferencesKey("budget_alert_threshold_pct")
+        val NOTIFY_BUDGET_LIMITS = booleanPreferencesKey("notify_budget_limits")
+        val NOTIFY_UNUSUAL = booleanPreferencesKey("notify_unusual_spending")
+        val NOTIFY_RECURRING = booleanPreferencesKey("notify_recurring_due")
+        val NOTIFY_GOALS = booleanPreferencesKey("notify_goals_payouts")
+        val NOTIFY_WEEKLY = booleanPreferencesKey("notify_weekly_checkin")
+        val NOTIFY_DAILY = booleanPreferencesKey("notify_daily_reminder")
         val ONBOARDING_COMPLETE = booleanPreferencesKey("onboarding_complete")
         val DEMO_MODE = booleanPreferencesKey("demo_mode")
         val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
+        val AUTO_LOCK_TIMEOUT = intPreferencesKey("auto_lock_timeout_seconds")
+        val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val RECOVERY_PHRASE_HASH = stringPreferencesKey("recovery_phrase_hash")
@@ -38,20 +55,39 @@ class PreferencesRepository(private val context: Context) {
         val TAX_PAID_MINOR = longPreferencesKey("tax_paid_minor")
         val INCLUDE_EXPECTED_TAX = booleanPreferencesKey("include_expected_tax")
         val EMERGENCY_TARGET_MINOR = longPreferencesKey("emergency_target_minor")
+        val BUSINESS_NAME = stringPreferencesKey("business_name")
+        val BUSINESS_EMAIL = stringPreferencesKey("business_email")
+        val BUSINESS_ADDRESS = stringPreferencesKey("business_address")
+        val PAYMENT_DETAILS = stringPreferencesKey("payment_details")
     }
 
     val settings: Flow<UserSettings> = context.casheroDataStore.data.map { prefs ->
         val hasBudget = prefs[Keys.HAS_MONTHLY_BUDGET] ?: false
+        val categoryBudgets: Map<String, Long> = prefs[Keys.CATEGORY_BUDGETS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrNull() }
+            ?: emptyMap()
         UserSettings(
-            theme = prefs[Keys.THEME] ?: "light",
+            theme = prefs[Keys.THEME] ?: "dark",
             highContrast = prefs[Keys.HIGH_CONTRAST] ?: false,
             textScale = prefs[Keys.TEXT_SCALE] ?: 1.0f,
             currency = prefs[Keys.CURRENCY] ?: "USD",
             profile = prefs[Keys.PROFILE] ?: "personal",
             monthlyBudgetMinor = if (hasBudget) prefs[Keys.MONTHLY_BUDGET_MINOR] else null,
+            categoryBudgets = categoryBudgets,
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            budgetAlertThresholdPct = (prefs[Keys.BUDGET_ALERT_THRESHOLD] ?: 80).coerceIn(50, 100),
+            notifyBudgetLimits = prefs[Keys.NOTIFY_BUDGET_LIMITS] ?: true,
+            notifyUnusualSpending = prefs[Keys.NOTIFY_UNUSUAL] ?: true,
+            notifyRecurringDue = prefs[Keys.NOTIFY_RECURRING] ?: true,
+            notifyGoalsAndPayouts = prefs[Keys.NOTIFY_GOALS] ?: true,
+            notifyWeeklyCheckin = prefs[Keys.NOTIFY_WEEKLY] ?: true,
+            notifyDailyReminder = prefs[Keys.NOTIFY_DAILY] ?: true,
             onboardingComplete = prefs[Keys.ONBOARDING_COMPLETE] ?: false,
             demoMode = prefs[Keys.DEMO_MODE] ?: false,
             pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: true,
+            autoLockTimeoutSeconds = prefs[Keys.AUTO_LOCK_TIMEOUT] ?: 60,
+            hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
             pinHash = prefs[Keys.PIN_HASH] ?: "",
             pinSalt = prefs[Keys.PIN_SALT] ?: "",
             recoveryPhraseHash = prefs[Keys.RECOVERY_PHRASE_HASH] ?: "",
@@ -59,6 +95,10 @@ class PreferencesRepository(private val context: Context) {
             taxPaidMinor = prefs[Keys.TAX_PAID_MINOR] ?: 0L,
             includeExpectedTaxIncome = prefs[Keys.INCLUDE_EXPECTED_TAX] ?: false,
             emergencyFundMonthlyTargetMinor = prefs[Keys.EMERGENCY_TARGET_MINOR] ?: 0L,
+            businessName = prefs[Keys.BUSINESS_NAME] ?: "",
+            businessEmail = prefs[Keys.BUSINESS_EMAIL] ?: "",
+            businessAddress = prefs[Keys.BUSINESS_ADDRESS] ?: "",
+            paymentDetails = prefs[Keys.PAYMENT_DETAILS] ?: "",
         )
     }
 
@@ -131,6 +171,32 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateBiometricEnabled(enabled: Boolean) {
+        context.casheroDataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
+    }
+
+    suspend fun updateAutoLockTimeout(seconds: Int) {
+        context.casheroDataStore.edit { it[Keys.AUTO_LOCK_TIMEOUT] = seconds }
+    }
+
+    suspend fun updateHideBalances(hidden: Boolean) {
+        context.casheroDataStore.edit { it[Keys.HIDE_BALANCES] = hidden }
+    }
+
+    suspend fun updateBusinessDetails(
+        name: String,
+        email: String,
+        address: String,
+        paymentDetails: String,
+    ) {
+        context.casheroDataStore.edit {
+            it[Keys.BUSINESS_NAME] = name.trim().take(120)
+            it[Keys.BUSINESS_EMAIL] = email.trim().take(200)
+            it[Keys.BUSINESS_ADDRESS] = address.trim().take(250)
+            it[Keys.PAYMENT_DETAILS] = paymentDetails.trim().take(300)
+        }
+    }
+
     suspend fun updateTaxSettings(rate: Double, paidMinor: Long, includeExpected: Boolean) {
         context.casheroDataStore.edit {
             it[Keys.TAX_RESERVE_RATE] = rate.coerceIn(0.0, 100.0)
@@ -145,6 +211,42 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateCategoryBudget(category: String, minor: Long?) {
+        context.casheroDataStore.edit { prefs ->
+            val current = prefs[Keys.CATEGORY_BUDGETS_JSON]
+                ?.let { raw -> runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrNull() }
+                ?.toMutableMap() ?: mutableMapOf()
+            if (minor == null || minor <= 0L) {
+                current.remove(category)
+            } else {
+                current[category] = minor
+            }
+            prefs[Keys.CATEGORY_BUDGETS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun updateNotificationSettings(
+        enabled: Boolean? = null,
+        thresholdPct: Int? = null,
+        budgetLimits: Boolean? = null,
+        unusualSpending: Boolean? = null,
+        recurringDue: Boolean? = null,
+        goalsAndPayouts: Boolean? = null,
+        weeklyCheckin: Boolean? = null,
+        dailyReminder: Boolean? = null,
+    ) {
+        context.casheroDataStore.edit { prefs ->
+            enabled?.let { prefs[Keys.NOTIFICATIONS_ENABLED] = it }
+            thresholdPct?.let { prefs[Keys.BUDGET_ALERT_THRESHOLD] = it.coerceIn(50, 100) }
+            budgetLimits?.let { prefs[Keys.NOTIFY_BUDGET_LIMITS] = it }
+            unusualSpending?.let { prefs[Keys.NOTIFY_UNUSUAL] = it }
+            recurringDue?.let { prefs[Keys.NOTIFY_RECURRING] = it }
+            goalsAndPayouts?.let { prefs[Keys.NOTIFY_GOALS] = it }
+            weeklyCheckin?.let { prefs[Keys.NOTIFY_WEEKLY] = it }
+            dailyReminder?.let { prefs[Keys.NOTIFY_DAILY] = it }
+        }
+    }
+
     suspend fun restoreFinancialSettings(
         currency: String,
         profile: String,
@@ -153,6 +255,11 @@ class PreferencesRepository(private val context: Context) {
         taxPaidMinor: Long,
         includeExpectedTaxIncome: Boolean,
         emergencyFundMonthlyTargetMinor: Long,
+        categoryBudgets: Map<String, Long> = emptyMap(),
+        businessName: String = "",
+        businessEmail: String = "",
+        businessAddress: String = "",
+        paymentDetails: String = "",
     ) {
         context.casheroDataStore.edit {
             it[Keys.CURRENCY] = currency
@@ -168,6 +275,11 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.TAX_PAID_MINOR] = taxPaidMinor
             it[Keys.INCLUDE_EXPECTED_TAX] = includeExpectedTaxIncome
             it[Keys.EMERGENCY_TARGET_MINOR] = emergencyFundMonthlyTargetMinor
+            it[Keys.CATEGORY_BUDGETS_JSON] = json.encodeToString(categoryBudgets)
+            if (businessName.isNotBlank()) it[Keys.BUSINESS_NAME] = businessName
+            if (businessEmail.isNotBlank()) it[Keys.BUSINESS_EMAIL] = businessEmail
+            if (businessAddress.isNotBlank()) it[Keys.BUSINESS_ADDRESS] = businessAddress
+            if (paymentDetails.isNotBlank()) it[Keys.PAYMENT_DETAILS] = paymentDetails
         }
     }
 }

@@ -17,4 +17,13 @@
     <string name="cd_notifications">Notifications</string>
     <string name="cd_quick_add">Quick add expense</string>
     <string name="cd_app_logo">Cashero AI logo</string>
+    <string name="shortcut_intel_short">Ask AI</string>
+    <string name="shortcut_intel_long">Open Cashero AI Chat</string>
+    <string name="shortcut_expense_short">Add Expense</string>
+    <string name="shortcut_expense_long">Quick add a new expense</string>
+    <string name="shortcut_scan_short">Scan Receipt</string>
+    <string name="shortcut_scan_long">Scan receipt or invoice with camera</string>
+    <string name="shortcut_settings_short">Settings</string>
+    <string name="shortcut_settings_long">Open Cashero settings</string>
+    <string name="widget_description">Monthly spending summary, remaining budget, and quick actions for Cashero AI.</string>
 </resources>

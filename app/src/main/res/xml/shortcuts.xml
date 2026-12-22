@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ask_ai"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_compass"
+        android:shortcutShortLabel="@string/shortcut_intel_short"
+        android:shortcutLongLabel="@string/shortcut_intel_long">
+        <intent
+            android:action="org.cashero.ai.ACTION_INTEL"
+            android:targetPackage="com.aistudio.cashero.kxmpzq"
+            android:targetClass="org.cashero.ai.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_expense"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_add"
+        android:shortcutShortLabel="@string/shortcut_expense_short"
+        android:shortcutLongLabel="@string/shortcut_expense_long">
+        <intent
+            android:action="org.cashero.ai.ACTION_QUICK_ADD"
+            android:targetPackage="com.aistudio.cashero.kxmpzq"
+            android:targetClass="org.cashero.ai.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="scan_receipt"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_camera"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="org.cashero.ai.ACTION_SCAN"
+            android:targetPackage="com.aistudio.cashero.kxmpzq"
+            android:targetClass="org.cashero.ai.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_settings"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_preferences"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="org.cashero.ai.ACTION_SETTINGS"
+            android:targetPackage="com.aistudio.cashero.kxmpzq"
+            android:targetClass="org.cashero.ai.MainActivity" />
+    </shortcut>
+</shortcuts>

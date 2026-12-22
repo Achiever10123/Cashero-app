@@ -96,6 +96,7 @@ fun FreelancerScreen(
     onRecordFundTx: (type: String, amount: String) -> Unit,
     onExportFreelancerCsv: () -> Unit,
     onExportTaxCsv: () -> Unit,
+    onExportInvoicePdf: (Invoice) -> Unit = {},
 ) {
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Invoices", "Clients & Projects", "Reserves")
@@ -113,7 +114,7 @@ fun FreelancerScreen(
             }
         }
         when (tab) {
-            0 -> InvoicesTab(state, onCreateInvoice, onRecordPayment, onDeleteInvoice, onRecordOtherIncome, onExportFreelancerCsv)
+            0 -> InvoicesTab(state, onCreateInvoice, onRecordPayment, onDeleteInvoice, onRecordOtherIncome, onExportFreelancerCsv, onExportInvoicePdf)
             1 -> ClientsProjectsTab(state, onAddClient, onDeleteClient, onAddStream, onDeleteStream, onAddProject, onToggleArchiveProject)
             2 -> ReservesTab(state, onUpdateTaxSettings, onUpdateEmergencyTarget, onRecordFundTx, onExportTaxCsv)
         }
@@ -129,6 +130,7 @@ private fun InvoicesTab(
     onDeleteInvoice: (String) -> Unit,
     onRecordOtherIncome: (String, String, String, String, String, String?, String?) -> Unit,
     onExportFreelancerCsv: () -> Unit,
+    onExportInvoicePdf: (Invoice) -> Unit,
 ) {
     val baseCurr = state.settings.currency
     var showCreateInvoice by remember { mutableStateOf(false) }
@@ -147,7 +149,7 @@ private fun InvoicesTab(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -211,6 +213,9 @@ private fun InvoicesTab(
                             OutlinedButton(onClick = { paymentTarget = inv }, shape = RoundedCornerShape(8.dp)) {
                                 Text("Record Payment")
                             }
+                        }
+                        OutlinedButton(onClick = { onExportInvoicePdf(inv) }, shape = RoundedCornerShape(8.dp)) {
+                            Text("PDF")
                         }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { onDeleteInvoice(inv.id) }) {
@@ -354,7 +359,7 @@ private fun ClientsProjectsTab(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
@@ -465,7 +470,7 @@ private fun ReservesTab(
     var fundAmt by remember { mutableStateOf("") }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {

@@ -1,0 +1,349 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestampsCreate(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTimestampsUpdate(data) {
+      return data.createdAt == existing().createdAt &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidCurrency(val) {
+      return val is string && val.size() >= 3 && val.size() <= 6;
+    }
+
+    function isValidSettings(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isValidCurrency(data.currency) &&
+             data.profile in ['personal', 'freelancer'] &&
+             (!('monthlyBudgetMinor' in data) || (data.monthlyBudgetMinor is int && data.monthlyBudgetMinor >= 0)) &&
+             (!('categoryBudgets' in data) || data.categoryBudgets is map) &&
+             (!('taxReserveRate' in data) || ((data.taxReserveRate is int || data.taxReserveRate is float) && data.taxReserveRate >= 0 && data.taxReserveRate <= 100)) &&
+             (!('taxPaidMinor' in data) || (data.taxPaidMinor is int && data.taxPaidMinor >= 0)) &&
+             (!('includeExpectedTaxIncome' in data) || data.includeExpectedTaxIncome is bool) &&
+             (!('emergencyFundMonthlyTargetMinor' in data) || (data.emergencyFundMonthlyTargetMinor is int && data.emergencyFundMonthlyTargetMinor >= 0)) &&
+             isValidOptStr(data, 'businessName', 120) &&
+             isValidOptStr(data, 'businessEmail', 200) &&
+             isValidOptStr(data, 'businessAddress', 250) &&
+             isValidOptStr(data, 'paymentDetails', 300);
+    }
+
+    function isValidExpense(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.amountMinor is int && data.amountMinor > 0 &&
+             isValidCurrency(data.currency) &&
+             data.category is string && data.category.size() > 0 && data.category.size() <= 80 &&
+             data.date is string && data.date.size() == 10 &&
+             isValidOptStr(data, 'note', 500) &&
+             (!('tags' in data) || (data.tags is list && data.tags.size() <= 20 && (data.tags.size() == 0 || data.tags[0] is string))) &&
+             isValidOptStr(data, 'recurringId', 128) &&
+             isValidOptStr(data, 'incomeStreamId', 128) &&
+             isValidOptStr(data, 'projectId', 128) &&
+             (!('excludedFromSpending' in data) || data.excludedFromSpending is bool) &&
+             isValidOptStr(data, 'wallet', 40) &&
+             isValidOptStr(data, 'splitParticipants', 200) &&
+             (!('splitOwedMinor' in data) || (data.splitOwedMinor is int && data.splitOwedMinor >= 0)) &&
+             (!('splitSettled' in data) || data.splitSettled is bool);
+    }
+
+    function isValidPayout(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.year is int && data.year >= 2000 && data.year <= 2100 &&
+             data.month is int && data.month >= 0 && data.month <= 11 &&
+             data.amountMinor is int && data.amountMinor > 0 &&
+             isValidCurrency(data.currency) &&
+             isValidOptStr(data, 'note', 500);
+    }
+
+    function isValidGoal(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+             data.targetMinor is int && data.targetMinor > 0 &&
+             data.savedMinor is int && data.savedMinor >= 0 &&
+             isValidOptStr(data, 'deadline', 30) &&
+             isValidOptStr(data, 'incomeStreamId', 128);
+    }
+
+    function isValidRecurring(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+             data.amountMinor is int && data.amountMinor > 0 &&
+             isValidCurrency(data.currency) &&
+             data.category is string && data.category.size() > 0 && data.category.size() <= 80 &&
+             data.frequency in ['monthly', 'weekly', 'yearly'] &&
+             data.dayOfMonth is int && data.dayOfMonth >= 1 && data.dayOfMonth <= 31 &&
+             isValidOptStr(data, 'lastLoggedMonthKey', 10);
+    }
+
+    function isValidClient(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 160 &&
+             isValidOptStr(data, 'email', 254) &&
+             isValidCurrency(data.defaultCurrency);
+    }
+
+    function isValidProject(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 160 &&
+             isValidOptStr(data, 'clientId', 128) &&
+             data.archived is bool;
+    }
+
+    function isValidStream(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+             data.type is string && data.type.size() > 0 && data.type.size() <= 60;
+    }
+
+    function isValidInvoice(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.clientId is string && data.clientId.size() > 0 && data.clientId.size() <= 128 &&
+             isValidOptStr(data, 'projectId', 128) &&
+             isValidOptStr(data, 'incomeStreamId', 128) &&
+             data.issuedDate is string && data.issuedDate.size() == 10 &&
+             data.dueDate is string && data.dueDate.size() == 10 &&
+             isValidCurrency(data.currency) &&
+             (!('baseExchangeRate' in data) || ((data.baseExchangeRate is int || data.baseExchangeRate is float) && data.baseExchangeRate > 0)) &&
+             data.status in ['draft', 'sent', 'cancelled'] &&
+             (!('lineItems' in data) || (data.lineItems is list && data.lineItems.size() <= 100 && (data.lineItems.size() == 0 || data.lineItems[0] is map))) &&
+             (!('discountMinor' in data) || (data.discountMinor is int && data.discountMinor >= 0)) &&
+             (!('taxRate' in data) || ((data.taxRate is int || data.taxRate is float) && data.taxRate >= 0 && data.taxRate <= 100)) &&
+             (!('payments' in data) || (data.payments is list && data.payments.size() <= 100 && (data.payments.size() == 0 || data.payments[0] is map)));
+    }
+
+    function isValidIncome(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isValidOptStr(data, 'description', 300) &&
+             data.amountMinor is int && data.amountMinor > 0 &&
+             isValidCurrency(data.currency) &&
+             data.date is string && data.date.size() == 10 &&
+             (!('exchangeRate' in data) || ((data.exchangeRate is int || data.exchangeRate is float) && data.exchangeRate > 0)) &&
+             data.baseAmountMinor is int && data.baseAmountMinor > 0 &&
+             isValidCurrency(data.baseCurrency) &&
+             isValidOptStr(data, 'projectId', 128) &&
+             isValidOptStr(data, 'incomeStreamId', 128) &&
+             isValidOptStr(data, 'invoiceId', 128) &&
+             isValidOptStr(data, 'clientId', 128);
+    }
+
+    function isValidFund(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.type in ['contribution', 'withdrawal'] &&
+             data.amountMinor is int && data.amountMinor > 0 &&
+             data.date is string && data.date.size() == 10 &&
+             isValidOptStr(data, 'note', 300);
+    }
+
+    match /users/{userId} {
+      // Profile settings document
+      match /profile/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(docId) &&
+                         incoming().keys().hasAll(['userId', 'currency', 'profile', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'currency', 'profile', 'monthlyBudgetMinor', 'categoryBudgets', 'taxReserveRate', 'taxPaidMinor', 'includeExpectedTaxIncome', 'emergencyFundMonthlyTargetMinor', 'businessName', 'businessEmail', 'businessAddress', 'paymentDetails', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidSettings(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(docId) &&
+                         isValidSettings(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'profile', 'monthlyBudgetMinor', 'categoryBudgets', 'taxReserveRate', 'taxPaidMinor', 'includeExpectedTaxIncome', 'emergencyFundMonthlyTargetMinor', 'businessName', 'businessEmail', 'businessAddress', 'paymentDetails', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(docId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(userId) && isValidId(expenseId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(expenseId) &&
+                         incoming().keys().hasAll(['userId', 'amountMinor', 'currency', 'category', 'date', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'amountMinor', 'currency', 'category', 'date', 'note', 'tags', 'recurringId', 'incomeStreamId', 'projectId', 'excludedFromSpending', 'wallet', 'splitParticipants', 'splitOwedMinor', 'splitSettled', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidExpense(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(expenseId) &&
+                         isValidExpense(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['amountMinor', 'currency', 'category', 'date', 'note', 'tags', 'recurringId', 'incomeStreamId', 'projectId', 'excludedFromSpending', 'wallet', 'splitParticipants', 'splitOwedMinor', 'splitSettled', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(expenseId);
+      }
+
+      match /payouts/{payoutId} {
+        allow get: if isOwner(userId) && isValidId(payoutId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(payoutId) &&
+                         incoming().keys().hasAll(['userId', 'year', 'month', 'amountMinor', 'currency', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'year', 'month', 'amountMinor', 'currency', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidPayout(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(payoutId) &&
+                         isValidPayout(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['year', 'month', 'amountMinor', 'currency', 'note', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(payoutId);
+      }
+
+      match /goals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(goalId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'targetMinor', 'savedMinor', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'targetMinor', 'savedMinor', 'deadline', 'incomeStreamId', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidGoal(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(goalId) &&
+                         isValidGoal(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetMinor', 'savedMinor', 'deadline', 'incomeStreamId', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      match /recurring/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(ruleId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(ruleId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'amountMinor', 'currency', 'category', 'frequency', 'dayOfMonth', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'amountMinor', 'currency', 'category', 'frequency', 'dayOfMonth', 'lastLoggedMonthKey', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidRecurring(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(ruleId) &&
+                         isValidRecurring(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'amountMinor', 'currency', 'category', 'frequency', 'dayOfMonth', 'lastLoggedMonthKey', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(ruleId);
+      }
+
+      match /clients/{clientId} {
+        allow get: if isOwner(userId) && isValidId(clientId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(clientId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'defaultCurrency', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'email', 'defaultCurrency', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidClient(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(clientId) &&
+                         isValidClient(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'defaultCurrency', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(clientId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(projectId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'archived', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'clientId', 'archived', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidProject(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(projectId) &&
+                         isValidProject(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'clientId', 'archived', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      match /streams/{streamId} {
+        allow get: if isOwner(userId) && isValidId(streamId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(streamId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'type', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'type', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidStream(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(streamId) &&
+                         isValidStream(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(streamId);
+      }
+
+      match /invoices/{invoiceId} {
+        allow get: if isOwner(userId) && isValidId(invoiceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(invoiceId) &&
+                         incoming().keys().hasAll(['userId', 'clientId', 'issuedDate', 'dueDate', 'currency', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'clientId', 'projectId', 'incomeStreamId', 'issuedDate', 'dueDate', 'currency', 'baseExchangeRate', 'status', 'lineItems', 'discountMinor', 'taxRate', 'payments', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidInvoice(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(invoiceId) &&
+                         isValidInvoice(incoming(), userId) &&
+                         existing().status != 'cancelled' &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'projectId', 'incomeStreamId', 'issuedDate', 'dueDate', 'currency', 'baseExchangeRate', 'status', 'lineItems', 'discountMinor', 'taxRate', 'payments', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(invoiceId);
+      }
+
+      match /income/{incomeId} {
+        allow get: if isOwner(userId) && isValidId(incomeId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(incomeId) &&
+                         incoming().keys().hasAll(['userId', 'amountMinor', 'currency', 'date', 'baseAmountMinor', 'baseCurrency', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'description', 'amountMinor', 'currency', 'date', 'exchangeRate', 'baseAmountMinor', 'baseCurrency', 'projectId', 'incomeStreamId', 'invoiceId', 'clientId', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidIncome(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(incomeId) &&
+                         isValidIncome(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['description', 'amountMinor', 'currency', 'date', 'exchangeRate', 'baseAmountMinor', 'baseCurrency', 'projectId', 'incomeStreamId', 'invoiceId', 'clientId', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(incomeId);
+      }
+
+      match /funds/{fundId} {
+        allow get: if isOwner(userId) && isValidId(fundId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(fundId) &&
+                         incoming().keys().hasAll(['userId', 'type', 'amountMinor', 'date', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'amountMinor', 'date', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidFund(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(fundId) &&
+                         isValidFund(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amountMinor', 'date', 'note', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(fundId);
+      }
+    }
+  }
+}

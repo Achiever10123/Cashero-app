@@ -61,7 +61,7 @@ fun GoalsScreen(
     var contributeTarget by remember { mutableStateOf<SavingsGoal?>(null) }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {

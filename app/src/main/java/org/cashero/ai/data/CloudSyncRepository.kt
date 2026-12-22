@@ -1,0 +1,629 @@
+package org.cashero.ai.data
+
+import android.content.Context
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import org.cashero.ai.R
+import org.cashero.ai.domain.Client
+import org.cashero.ai.domain.Expense
+import org.cashero.ai.domain.FundTransaction
+import org.cashero.ai.domain.IncomeRecord
+import org.cashero.ai.domain.IncomeStream
+import org.cashero.ai.domain.Invoice
+import org.cashero.ai.domain.InvoiceLineItem
+import org.cashero.ai.domain.Payout
+import org.cashero.ai.domain.Project
+import org.cashero.ai.domain.RecurringRule
+import org.cashero.ai.domain.SavingsGoal
+import org.cashero.ai.domain.UserSettings
+import org.cashero.ai.domain.WorkspaceData
+
+data class RemoteProfileSettings(
+    val currency: String,
+    val profile: String,
+    val monthlyBudgetMinor: Long?,
+    val categoryBudgets: Map<String, Long>,
+    val taxReserveRate: Double,
+    val taxPaidMinor: Long,
+    val includeExpectedTaxIncome: Boolean,
+    val emergencyFundMonthlyTargetMinor: Long,
+    val businessName: String = "",
+    val businessEmail: String = "",
+    val businessAddress: String = "",
+    val paymentDetails: String = "",
+)
+
+data class RemoteSyncSnapshot(
+    val settings: RemoteProfileSettings? = null,
+    val expenses: List<Expense> = emptyList(),
+    val payouts: List<Payout> = emptyList(),
+    val goals: List<SavingsGoal> = emptyList(),
+    val recurring: List<RecurringRule> = emptyList(),
+    val clients: List<Client> = emptyList(),
+    val projects: List<Project> = emptyList(),
+    val streams: List<IncomeStream> = emptyList(),
+    val invoices: List<Invoice> = emptyList(),
+    val income: List<IncomeRecord> = emptyList(),
+    val funds: List<FundTransaction> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = settings == null &&
+            expenses.isEmpty() &&
+            payouts.isEmpty() &&
+            goals.isEmpty() &&
+            recurring.isEmpty() &&
+            clients.isEmpty() &&
+            projects.isEmpty() &&
+            streams.isEmpty() &&
+            invoices.isEmpty() &&
+            income.isEmpty() &&
+            funds.isEmpty()
+}
+
+class CloudSyncRepository(context: Context) {
+
+    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
+        context.getString(R.string.firestore_database_id)
+    )
+
+    private fun requireUserId(): String =
+        Firebase.auth.currentUser?.uid
+            ?: throw IllegalStateException("Must be signed in with Google to sync data.")
+
+    private fun userDoc(uid: String) = db.collection("users").document(uid)
+
+    private fun col(uid: String, name: String) = userDoc(uid).collection(name)
+
+    fun observeAll(userId: String): Flow<RemoteSyncSnapshot> {
+        val settingsFlow = col(userId, "profile").document("settings").snapshots()
+            .map { snap -> snap.toRemoteSettings() }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                handleFirestoreError(e, OperationType.GET, "users/$userId/profile/settings")
+                throw e
+            }
+
+        val expensesFlow = col(userId, "expenses").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toExpense() } }
+        val payoutsFlow = col(userId, "payouts").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toPayout() } }
+        val goalsFlow = col(userId, "goals").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toGoal() } }
+        val recurringFlow = col(userId, "recurring").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toRecurring() } }
+        val clientsFlow = col(userId, "clients").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toClient() } }
+        val projectsFlow = col(userId, "projects").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toProject() } }
+        val streamsFlow = col(userId, "streams").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toStream() } }
+        val invoicesFlow = col(userId, "invoices").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toInvoice() } }
+        val incomeFlow = col(userId, "income").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toIncomeRecord() } }
+        val fundsFlow = col(userId, "funds").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toFundTransaction() } }
+
+        val part1 = combine(settingsFlow, expensesFlow, payoutsFlow, goalsFlow, recurringFlow) { s, e, p, g, r ->
+            Part1(s, e, p, g, r)
+        }
+        val part2 = combine(clientsFlow, projectsFlow, streamsFlow, invoicesFlow, incomeFlow) { c, p, s, inv, inc ->
+            Part2(c, p, s, inv, inc)
+        }
+        return flow {
+            emitAll(
+                combine(part1, part2, fundsFlow) { p1, p2, f ->
+                    RemoteSyncSnapshot(
+                        settings = p1.settings,
+                        expenses = p1.expenses,
+                        payouts = p1.payouts,
+                        goals = p1.goals,
+                        recurring = p1.recurring,
+                        clients = p2.clients,
+                        projects = p2.projects,
+                        streams = p2.streams,
+                        invoices = p2.invoices,
+                        income = p2.income,
+                        funds = f,
+                    )
+                }.catch { e ->
+                    if (e is CancellationException) throw e
+                    handleFirestoreError(e, OperationType.LIST, "users/$userId")
+                    throw e
+                }
+            )
+        }
+    }
+
+    private data class Part1(
+        val settings: RemoteProfileSettings?,
+        val expenses: List<Expense>,
+        val payouts: List<Payout>,
+        val goals: List<SavingsGoal>,
+        val recurring: List<RecurringRule>,
+    )
+
+    private data class Part2(
+        val clients: List<Client>,
+        val projects: List<Project>,
+        val streams: List<IncomeStream>,
+        val invoices: List<Invoice>,
+        val income: List<IncomeRecord>,
+    )
+
+    private suspend fun upsertDoc(
+        collection: String,
+        docId: String,
+        fields: Map<String, Any?>,
+        deleteKeys: List<String> = emptyList(),
+    ): Result<Unit> {
+        val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val path = "users/$uid/$collection/$docId"
+        return try {
+            val docRef = col(uid, collection).document(docId)
+            val existing = docRef.get().await()
+            val cleaned = fields.filterValues { it != null }.toMutableMap()
+            if (existing.exists()) {
+                val updates = cleaned.toMutableMap()
+                updates["updatedAt"] = FieldValue.serverTimestamp()
+                deleteKeys.forEach { updates[it] = FieldValue.delete() }
+                // Never mutate userId or createdAt on update
+                updates.remove("userId")
+                updates.remove("createdAt")
+                docRef.update(updates).await()
+            } else {
+                cleaned["userId"] = uid
+                cleaned["createdAt"] = FieldValue.serverTimestamp()
+                cleaned["updatedAt"] = FieldValue.serverTimestamp()
+                docRef.set(cleaned, SetOptions.merge()).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            Result.failure(handleFirestoreError(e, OperationType.WRITE, path))
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.WRITE, path))
+        }
+    }
+
+    private suspend fun deleteDoc(collection: String, docId: String): Result<Unit> {
+        val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val path = "users/$uid/$collection/$docId"
+        return try {
+            col(uid, collection).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.DELETE, path))
+        }
+    }
+
+    suspend fun pushSettings(settings: UserSettings): Result<Unit> {
+        val deleteKeys = if (settings.monthlyBudgetMinor == null) listOf("monthlyBudgetMinor") else emptyList()
+        return upsertDoc(
+            collection = "profile",
+            docId = "settings",
+            fields = mapOf(
+                "currency" to settings.currency,
+                "profile" to settings.profile,
+                "monthlyBudgetMinor" to settings.monthlyBudgetMinor,
+                "categoryBudgets" to settings.categoryBudgets,
+                "taxReserveRate" to settings.taxReserveRate,
+                "taxPaidMinor" to settings.taxPaidMinor,
+                "includeExpectedTaxIncome" to settings.includeExpectedTaxIncome,
+                "emergencyFundMonthlyTargetMinor" to settings.emergencyFundMonthlyTargetMinor,
+                "businessName" to settings.businessName.take(120),
+                "businessEmail" to settings.businessEmail.take(200),
+                "businessAddress" to settings.businessAddress.take(250),
+                "paymentDetails" to settings.paymentDetails.take(300),
+            ),
+            deleteKeys = deleteKeys,
+        )
+    }
+
+    suspend fun pushExpense(expense: Expense): Result<Unit> = upsertDoc(
+        collection = "expenses",
+        docId = expense.id,
+        fields = mapOf(
+            "amountMinor" to expense.amountMinor.coerceAtLeast(1L),
+            "currency" to expense.currency,
+            "category" to expense.category.take(80),
+            "date" to expense.date,
+            "note" to expense.note.take(500),
+            "tags" to expense.tags.take(20),
+            "recurringId" to expense.recurringId?.take(128),
+            "incomeStreamId" to expense.incomeStreamId?.take(128),
+            "projectId" to expense.projectId?.take(128),
+            "excludedFromSpending" to expense.excludedFromSpending,
+            "wallet" to expense.wallet.take(40),
+            "splitParticipants" to expense.splitParticipants.take(200),
+            "splitOwedMinor" to expense.splitOwedMinor.coerceAtLeast(0L),
+            "splitSettled" to expense.splitSettled,
+        )
+    )
+
+    suspend fun deleteExpense(id: String): Result<Unit> = deleteDoc("expenses", id)
+
+    suspend fun pushPayout(payout: Payout): Result<Unit> = upsertDoc(
+        collection = "payouts",
+        docId = payout.id,
+        fields = mapOf(
+            "year" to payout.year,
+            "month" to payout.month.coerceIn(0, 11),
+            "amountMinor" to payout.amountMinor.coerceAtLeast(1L),
+            "currency" to payout.currency,
+            "note" to payout.note.take(500),
+        )
+    )
+
+    suspend fun deletePayout(id: String): Result<Unit> = deleteDoc("payouts", id)
+
+    suspend fun pushGoal(goal: SavingsGoal): Result<Unit> = upsertDoc(
+        collection = "goals",
+        docId = goal.id,
+        fields = mapOf(
+            "name" to goal.name.take(120),
+            "targetMinor" to goal.targetMinor.coerceAtLeast(1L),
+            "savedMinor" to goal.savedMinor.coerceAtLeast(0L),
+            "deadline" to goal.deadline.take(30),
+            "incomeStreamId" to goal.incomeStreamId?.take(128),
+        )
+    )
+
+    suspend fun deleteGoal(id: String): Result<Unit> = deleteDoc("goals", id)
+
+    suspend fun pushRecurring(rule: RecurringRule): Result<Unit> = upsertDoc(
+        collection = "recurring",
+        docId = rule.id,
+        fields = mapOf(
+            "name" to rule.name.take(120),
+            "amountMinor" to rule.amountMinor.coerceAtLeast(1L),
+            "currency" to rule.currency,
+            "category" to rule.category.take(80),
+            "frequency" to if (rule.frequency in listOf("monthly", "weekly", "yearly")) rule.frequency else "monthly",
+            "dayOfMonth" to rule.dayOfMonth.coerceIn(1, 31),
+            "lastLoggedMonthKey" to rule.lastLoggedMonthKey?.take(10),
+        )
+    )
+
+    suspend fun deleteRecurring(id: String): Result<Unit> = deleteDoc("recurring", id)
+
+    suspend fun pushClient(client: Client): Result<Unit> = upsertDoc(
+        collection = "clients",
+        docId = client.id,
+        fields = mapOf(
+            "name" to client.name.take(160),
+            "email" to client.email.take(254),
+            "defaultCurrency" to client.defaultCurrency,
+        )
+    )
+
+    suspend fun deleteClient(id: String): Result<Unit> = deleteDoc("clients", id)
+
+    suspend fun pushProject(project: Project): Result<Unit> = upsertDoc(
+        collection = "projects",
+        docId = project.id,
+        fields = mapOf(
+            "name" to project.name.take(160),
+            "clientId" to project.clientId?.take(128),
+            "archived" to project.archived,
+        )
+    )
+
+    suspend fun pushStream(stream: IncomeStream): Result<Unit> = upsertDoc(
+        collection = "streams",
+        docId = stream.id,
+        fields = mapOf(
+            "name" to stream.name.take(120),
+            "type" to stream.type.take(60),
+        )
+    )
+
+    suspend fun deleteStream(id: String): Result<Unit> = deleteDoc("streams", id)
+
+    suspend fun pushInvoice(invoice: Invoice): Result<Unit> = upsertDoc(
+        collection = "invoices",
+        docId = invoice.id,
+        fields = mapOf(
+            "clientId" to invoice.clientId.take(128),
+            "projectId" to invoice.projectId?.take(128),
+            "incomeStreamId" to invoice.incomeStreamId?.take(128),
+            "issuedDate" to invoice.issuedDate,
+            "dueDate" to invoice.dueDate,
+            "currency" to invoice.currency,
+            "baseExchangeRate" to invoice.baseExchangeRate.takeIf { it > 0.0 },
+            "status" to if (invoice.status in listOf("draft", "sent", "cancelled")) invoice.status else "sent",
+            "lineItems" to invoice.lineItems.take(100).map {
+                mapOf("description" to it.description, "amountMinor" to it.amountMinor)
+            },
+            "discountMinor" to invoice.discountMinor.coerceAtLeast(0L),
+            "taxRate" to invoice.taxRate.coerceIn(0.0, 100.0),
+            "payments" to invoice.payments.take(100).map { p ->
+                mapOf(
+                    "id" to p.id,
+                    "description" to p.description,
+                    "amountMinor" to p.amountMinor,
+                    "currency" to p.currency,
+                    "date" to p.date,
+                    "exchangeRate" to p.exchangeRate,
+                    "baseAmountMinor" to p.baseAmountMinor,
+                    "baseCurrency" to p.baseCurrency,
+                ).filterValues { it != null }
+            },
+        )
+    )
+
+    suspend fun deleteInvoice(id: String): Result<Unit> = deleteDoc("invoices", id)
+
+    suspend fun pushIncomeRecord(record: IncomeRecord): Result<Unit> = upsertDoc(
+        collection = "income",
+        docId = record.id,
+        fields = mapOf(
+            "description" to record.description.take(300),
+            "amountMinor" to record.amountMinor.coerceAtLeast(1L),
+            "currency" to record.currency,
+            "date" to record.date,
+            "exchangeRate" to record.exchangeRate.takeIf { it > 0.0 },
+            "baseAmountMinor" to record.baseAmountMinor.coerceAtLeast(1L),
+            "baseCurrency" to record.baseCurrency,
+            "projectId" to record.projectId?.take(128),
+            "incomeStreamId" to record.incomeStreamId?.take(128),
+            "invoiceId" to record.invoiceId?.take(128),
+            "clientId" to record.clientId?.take(128),
+        )
+    )
+
+    suspend fun pushFundTransaction(tx: FundTransaction): Result<Unit> = upsertDoc(
+        collection = "funds",
+        docId = tx.id,
+        fields = mapOf(
+            "type" to if (tx.type == "withdrawal") "withdrawal" else "contribution",
+            "amountMinor" to tx.amountMinor.coerceAtLeast(1L),
+            "date" to tx.date,
+            "note" to tx.note.take(300),
+        )
+    )
+
+    suspend fun uploadLocalWorkspace(workspace: WorkspaceData, settings: UserSettings): Result<Unit> {
+        return try {
+            pushSettings(settings).getOrThrow()
+            workspace.expenses.filterNot { it.demo }.forEach { pushExpense(it).getOrThrow() }
+            workspace.payouts.filterNot { it.demo }.forEach { pushPayout(it).getOrThrow() }
+            workspace.goals.forEach { pushGoal(it).getOrThrow() }
+            workspace.recurring.forEach { pushRecurring(it).getOrThrow() }
+            workspace.clients.forEach { pushClient(it).getOrThrow() }
+            workspace.projects.forEach { pushProject(it).getOrThrow() }
+            workspace.incomeStreams.forEach { pushStream(it).getOrThrow() }
+            workspace.invoices.forEach { pushInvoice(it).getOrThrow() }
+            workspace.incomeRecords.forEach { pushIncomeRecord(it).getOrThrow() }
+            workspace.fundTransactions.forEach { pushFundTransaction(it).getOrThrow() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("CloudSync", "Failed uploading local workspace", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun DocumentSnapshot.toRemoteSettings(): RemoteProfileSettings? {
+        if (!exists()) return null
+        val rawBudgets = get("categoryBudgets") as? Map<*, *>
+        val budgets = rawBudgets?.entries?.mapNotNull { (k, v) ->
+            val key = k as? String ?: return@mapNotNull null
+            val num = (v as? Number)?.toLong() ?: return@mapNotNull null
+            key to num
+        }?.toMap() ?: emptyMap()
+        return RemoteProfileSettings(
+            currency = getString("currency") ?: "USD",
+            profile = getString("profile") ?: "personal",
+            monthlyBudgetMinor = getLong("monthlyBudgetMinor"),
+            categoryBudgets = budgets,
+            taxReserveRate = (get("taxReserveRate") as? Number)?.toDouble() ?: 0.0,
+            taxPaidMinor = getLong("taxPaidMinor") ?: 0L,
+            includeExpectedTaxIncome = getBoolean("includeExpectedTaxIncome") ?: false,
+            emergencyFundMonthlyTargetMinor = getLong("emergencyFundMonthlyTargetMinor") ?: 0L,
+            businessName = getString("businessName") ?: "",
+            businessEmail = getString("businessEmail") ?: "",
+            businessAddress = getString("businessAddress") ?: "",
+            paymentDetails = getString("paymentDetails") ?: "",
+        )
+    }
+
+    private fun DocumentSnapshot.toExpense(): Expense? {
+        val amount = getLong("amountMinor") ?: return null
+        val category = getString("category") ?: return null
+        val date = getString("date") ?: return null
+        val rawTags = get("tags") as? List<*>
+        return Expense(
+            id = id,
+            amountMinor = amount,
+            currency = getString("currency") ?: "USD",
+            category = category,
+            date = date,
+            note = getString("note") ?: "",
+            tags = rawTags?.mapNotNull { it as? String } ?: emptyList(),
+            recurringId = getString("recurringId"),
+            incomeStreamId = getString("incomeStreamId"),
+            projectId = getString("projectId"),
+            excludedFromSpending = getBoolean("excludedFromSpending") ?: false,
+            wallet = getString("wallet") ?: "Cash",
+            splitParticipants = getString("splitParticipants") ?: "",
+            splitOwedMinor = getLong("splitOwedMinor") ?: 0L,
+            splitSettled = getBoolean("splitSettled") ?: false,
+            demo = false,
+        )
+    }
+
+    private fun DocumentSnapshot.toPayout(): Payout? {
+        val year = getLong("year")?.toInt() ?: return null
+        val month = getLong("month")?.toInt() ?: return null
+        val amount = getLong("amountMinor") ?: return null
+        return Payout(
+            id = id,
+            year = year,
+            month = month,
+            amountMinor = amount,
+            currency = getString("currency") ?: "USD",
+            note = getString("note") ?: "",
+            demo = false,
+        )
+    }
+
+    private fun DocumentSnapshot.toGoal(): SavingsGoal? {
+        val name = getString("name") ?: return null
+        val target = getLong("targetMinor") ?: return null
+        return SavingsGoal(
+            id = id,
+            name = name,
+            targetMinor = target,
+            savedMinor = getLong("savedMinor") ?: 0L,
+            deadline = getString("deadline") ?: "",
+            incomeStreamId = getString("incomeStreamId"),
+        )
+    }
+
+    private fun DocumentSnapshot.toRecurring(): RecurringRule? {
+        val name = getString("name") ?: return null
+        val amount = getLong("amountMinor") ?: return null
+        val category = getString("category") ?: return null
+        return RecurringRule(
+            id = id,
+            name = name,
+            amountMinor = amount,
+            currency = getString("currency") ?: "USD",
+            category = category,
+            frequency = getString("frequency") ?: "monthly",
+            dayOfMonth = getLong("dayOfMonth")?.toInt() ?: 1,
+            lastLoggedMonthKey = getString("lastLoggedMonthKey"),
+        )
+    }
+
+    private fun DocumentSnapshot.toClient(): Client? {
+        val name = getString("name") ?: return null
+        return Client(
+            id = id,
+            name = name,
+            email = getString("email") ?: "",
+            defaultCurrency = getString("defaultCurrency") ?: "USD",
+        )
+    }
+
+    private fun DocumentSnapshot.toProject(): Project? {
+        val name = getString("name") ?: return null
+        return Project(
+            id = id,
+            name = name,
+            clientId = getString("clientId"),
+            archived = getBoolean("archived") ?: false,
+        )
+    }
+
+    private fun DocumentSnapshot.toStream(): IncomeStream? {
+        val name = getString("name") ?: return null
+        return IncomeStream(
+            id = id,
+            name = name,
+            type = getString("type") ?: "Contract",
+        )
+    }
+
+    private fun DocumentSnapshot.toInvoice(): Invoice? {
+        val clientId = getString("clientId") ?: return null
+        val issuedDate = getString("issuedDate") ?: return null
+        val dueDate = getString("dueDate") ?: return null
+        val currency = getString("currency") ?: "USD"
+        val rawItems = get("lineItems") as? List<*>
+        val lineItems = rawItems?.mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val desc = map["description"] as? String ?: return@mapNotNull null
+            val amt = (map["amountMinor"] as? Number)?.toLong() ?: return@mapNotNull null
+            InvoiceLineItem(desc, amt)
+        } ?: emptyList()
+        val rawPayments = get("payments") as? List<*>
+        val payments = rawPayments?.mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val pId = map["id"] as? String ?: return@mapNotNull null
+            val amt = (map["amountMinor"] as? Number)?.toLong() ?: return@mapNotNull null
+            val date = map["date"] as? String ?: return@mapNotNull null
+            val pCurr = map["currency"] as? String ?: currency
+            IncomeRecord(
+                id = pId,
+                description = map["description"] as? String ?: "Invoice payment",
+                amountMinor = amt,
+                currency = pCurr,
+                date = date,
+                exchangeRate = (map["exchangeRate"] as? Number)?.toDouble() ?: 1.0,
+                baseAmountMinor = (map["baseAmountMinor"] as? Number)?.toLong() ?: amt,
+                baseCurrency = map["baseCurrency"] as? String ?: pCurr,
+                invoiceId = id,
+                clientId = clientId,
+            )
+        } ?: emptyList()
+        return Invoice(
+            id = id,
+            clientId = clientId,
+            projectId = getString("projectId"),
+            incomeStreamId = getString("incomeStreamId"),
+            issuedDate = issuedDate,
+            dueDate = dueDate,
+            currency = currency,
+            baseExchangeRate = (get("baseExchangeRate") as? Number)?.toDouble() ?: 1.0,
+            status = getString("status") ?: "sent",
+            lineItems = lineItems,
+            discountMinor = getLong("discountMinor") ?: 0L,
+            taxRate = (get("taxRate") as? Number)?.toDouble() ?: 0.0,
+            payments = payments,
+        )
+    }
+
+    private fun DocumentSnapshot.toIncomeRecord(): IncomeRecord? {
+        val amount = getLong("amountMinor") ?: return null
+        val currency = getString("currency") ?: return null
+        val date = getString("date") ?: return null
+        return IncomeRecord(
+            id = id,
+            description = getString("description") ?: "",
+            amountMinor = amount,
+            currency = currency,
+            date = date,
+            exchangeRate = (get("exchangeRate") as? Number)?.toDouble() ?: 1.0,
+            baseAmountMinor = getLong("baseAmountMinor") ?: amount,
+            baseCurrency = getString("baseCurrency") ?: currency,
+            projectId = getString("projectId"),
+            incomeStreamId = getString("incomeStreamId"),
+            invoiceId = getString("invoiceId"),
+            clientId = getString("clientId"),
+        )
+    }
+
+    private fun DocumentSnapshot.toFundTransaction(): FundTransaction? {
+        val type = getString("type") ?: return null
+        val amount = getLong("amountMinor") ?: return null
+        val date = getString("date") ?: return null
+        return FundTransaction(
+            id = id,
+            type = type,
+            amountMinor = amount,
+            date = date,
+            note = getString("note") ?: "",
+        )
+    }
+}

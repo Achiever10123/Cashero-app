@@ -60,6 +60,12 @@ object MoneyUtils {
         }
     }
 
+    fun formatOrMask(minorUnits: Long, currencyCode: String = "USD", hidden: Boolean): String =
+        if (hidden) "${SupportedCurrency.fromCode(currencyCode).symbol}••••" else formatMinor(minorUnits, currencyCode)
+
+    fun shortOrMask(minorUnits: Long, currencyCode: String = "USD", hidden: Boolean): String =
+        if (hidden) "${SupportedCurrency.fromCode(currencyCode).symbol}•••" else formatShort(minorUnits, currencyCode)
+
     fun toMinorUnits(input: String, currencyCode: String = "USD"): Long? {
         val cleaned = input.trim().replace(",", "")
         if (cleaned.isEmpty()) return null

@@ -1,21 +1,33 @@
 package org.cashero.ai.ui
 
+import android.content.Context
+import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.cashero.ai.data.CasheroRepository
+import org.cashero.ai.data.CloudSyncRepository
+import org.cashero.ai.data.GeminiAiService
+import org.cashero.ai.data.NotificationHelper
 import org.cashero.ai.data.PreferencesRepository
+import org.cashero.ai.data.QuoteService
+import org.cashero.ai.data.ReceiptScanResult
+import org.cashero.ai.widget.CasheroSummaryWidget
 import org.cashero.ai.domain.AppNotification
 import org.cashero.ai.domain.AssistantMessage
 import org.cashero.ai.domain.Client
@@ -51,16 +63,30 @@ data class CasheroUiState(
     val historyFilters: HistoryFilters = HistoryFilters(),
     val isUnlocked: Boolean = true,
     val pendingRecoveryPhrase: List<String>? = null,
-    val dailyQuote: DailyQuote = FinanceEngine.dailyQuoteFallback(),
+    val dailyQuote: DailyQuote = QuoteService.randomFallback(),
+    val quoteLoading: Boolean = false,
     val quoteVisible: Boolean = true,
     val lastAnalysis: String? = null,
     val lastCheckin: String? = null,
+    val userDisplayName: String = "",
+    val userEmail: String = "",
+    val syncStatus: String = "Connecting…",
+    val isSyncing: Boolean = false,
+    val aiLoading: Boolean = false,
+    val aiError: String? = null,
+    val lastFailedPrompt: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CasheroViewModel(
     private val repository: CasheroRepository,
     private val preferences: PreferencesRepository,
+    private val appContext: Context,
+    private val userId: String,
+    private val userDisplayName: String?,
+    private val userEmail: String?,
+    private val cloudSync: CloudSyncRepository,
+    private val geminiAi: GeminiAiService,
 ) : ViewModel() {
 
     private val _activeMonthKey = MutableStateFlow(MoneyUtils.currentMonthKey())
@@ -69,16 +95,183 @@ class CasheroViewModel(
     private val _isUnlocked = MutableStateFlow(false)
     private val _pinGateInitialized = MutableStateFlow(false)
     private val _pendingRecoveryPhrase = MutableStateFlow<List<String>?>(null)
+    private val _dailyQuote = MutableStateFlow(QuoteService.randomFallback())
+    private val _quoteLoading = MutableStateFlow(false)
     private val _quoteVisible = MutableStateFlow(true)
     private val _lastAnalysis = MutableStateFlow<String?>(null)
     private val _lastCheckin = MutableStateFlow<String?>(null)
+    private val _syncStatus = MutableStateFlow("Connecting…")
+    private val _isSyncing = MutableStateFlow(false)
+    private val _aiLoading = MutableStateFlow(false)
+    private val _aiError = MutableStateFlow<String?>(null)
+    private val _lastFailedPrompt = MutableStateFlow<String?>(null)
+    private var lastAlertedPeriodKey: String = ""
+    private var lastWidgetSignature: String = ""
+    private var syncJob: Job? = null
+    private var initialSyncHandled = false
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
 
+    private val _undoDeleteEvents = MutableSharedFlow<Expense>(extraBufferCapacity = 4)
+    val undoDeleteEvents = _undoDeleteEvents.asSharedFlow()
+
+    init {
+        refreshDailyQuote()
+        startCloudSync()
+    }
+
+    private fun startCloudSync() {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            _syncStatus.value = "Syncing…"
+            try {
+                cloudSync.observeAll(userId).collect { snapshot ->
+                    if (!initialSyncHandled) {
+                        initialSyncHandled = true
+                        if (snapshot.isEmpty && repository.hasAnyRecords(isDemo = false)) {
+                            val localWorkspace = repository.observeWorkspace(isDemo = false).first()
+                            val localSettings = preferences.settings.first()
+                            val res = cloudSync.uploadLocalWorkspace(localWorkspace, localSettings)
+                            _syncStatus.value = if (res.isSuccess) "Synced to cloud" else "Sync failed: ${res.exceptionOrNull()?.message.orEmpty()}"
+                            return@collect
+                        }
+                    }
+                    if (!snapshot.isEmpty) {
+                        val mergedWorkspace = WorkspaceData(
+                            expenses = snapshot.expenses,
+                            payouts = snapshot.payouts,
+                            goals = snapshot.goals,
+                            recurring = snapshot.recurring,
+                            clients = snapshot.clients,
+                            invoices = snapshot.invoices,
+                            incomeStreams = snapshot.streams,
+                            incomeRecords = snapshot.income,
+                            projects = snapshot.projects,
+                            fundTransactions = snapshot.funds,
+                        )
+                        repository.replaceSyncedWorkspace(mergedWorkspace)
+                        snapshot.settings?.let { remote ->
+                            val current = preferences.settings.first()
+                            if (current.currency != remote.currency ||
+                                current.profile != remote.profile ||
+                                current.monthlyBudgetMinor != remote.monthlyBudgetMinor ||
+                                current.categoryBudgets != remote.categoryBudgets ||
+                                current.taxReserveRate != remote.taxReserveRate ||
+                                current.taxPaidMinor != remote.taxPaidMinor ||
+                                current.includeExpectedTaxIncome != remote.includeExpectedTaxIncome ||
+                                current.emergencyFundMonthlyTargetMinor != remote.emergencyFundMonthlyTargetMinor ||
+                                current.businessName != remote.businessName ||
+                                current.businessEmail != remote.businessEmail ||
+                                current.businessAddress != remote.businessAddress ||
+                                current.paymentDetails != remote.paymentDetails
+                            ) {
+                                preferences.restoreFinancialSettings(
+                                    currency = remote.currency,
+                                    profile = remote.profile,
+                                    monthlyBudgetMinor = remote.monthlyBudgetMinor,
+                                    taxReserveRate = remote.taxReserveRate,
+                                    taxPaidMinor = remote.taxPaidMinor,
+                                    includeExpectedTaxIncome = remote.includeExpectedTaxIncome,
+                                    emergencyFundMonthlyTargetMinor = remote.emergencyFundMonthlyTargetMinor,
+                                    categoryBudgets = remote.categoryBudgets,
+                                    businessName = remote.businessName,
+                                    businessEmail = remote.businessEmail,
+                                    businessAddress = remote.businessAddress,
+                                    paymentDetails = remote.paymentDetails,
+                                )
+                            }
+                        }
+                    }
+                    _syncStatus.value = "Synced live"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncStatus.value = "Sync error: ${e.message ?: "Permission or network issue"}"
+            }
+        }
+    }
+
+    fun syncNow() {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            _syncStatus.value = "Syncing…"
+            val localWorkspace = repository.observeWorkspace(isDemo = false).first()
+            val localSettings = preferences.settings.first()
+            val res = cloudSync.uploadLocalWorkspace(localWorkspace, localSettings)
+            _isSyncing.value = false
+            if (res.isSuccess) {
+                _syncStatus.value = "Synced live"
+                emitMessage("Cloud sync complete.")
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Unknown sync error"
+                _syncStatus.value = "Sync error: $msg"
+                emitMessage("Sync failed: $msg")
+            }
+        }
+    }
+
+    private fun mirrorToCloud(demo: Boolean, op: suspend () -> Result<Unit>) {
+        if (demo) return
+        viewModelScope.launch {
+            val res = op()
+            if (res.isSuccess) {
+                _syncStatus.value = "Synced live"
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Cloud update failed"
+                _syncStatus.value = "Sync error: $msg"
+            }
+        }
+    }
+
+    private suspend fun mirrorSettingsToCloud() {
+        if (isDemo()) return
+        val latest = preferences.settings.first()
+        val res = cloudSync.pushSettings(latest)
+        _syncStatus.value = if (res.isSuccess) "Synced live" else "Sync error: ${res.exceptionOrNull()?.message ?: "Failed"}"
+    }
+
     private val workspaceFlow = preferences.settings
         .map { it.demoMode }
         .flatMapLatest { isDemo -> repository.observeWorkspace(isDemo) }
+
+    private val aiAndSyncFlow = combine(
+        _syncStatus,
+        _isSyncing,
+        _aiLoading,
+        _aiError,
+        _lastFailedPrompt,
+    ) { syncStatus, isSyncing, aiLoading, aiError, failedPrompt ->
+        AiAndSyncUi(syncStatus, isSyncing, aiLoading, aiError, failedPrompt)
+    }
+
+    private data class AiAndSyncUi(
+        val syncStatus: String,
+        val isSyncing: Boolean,
+        val aiLoading: Boolean,
+        val aiError: String?,
+        val lastFailedPrompt: String?,
+    )
+
+    private val extraUiFlow = combine(
+        _dailyQuote,
+        _quoteLoading,
+        _quoteVisible,
+        _lastAnalysis,
+        _lastCheckin,
+    ) { quote, loading, visible, analysis, checkin ->
+        ExtraUi(quote, loading, visible, analysis, checkin)
+    }
+
+    private data class ExtraUi(
+        val dailyQuote: DailyQuote,
+        val quoteLoading: Boolean,
+        val quoteVisible: Boolean,
+        val lastAnalysis: String?,
+        val lastCheckin: String?,
+    )
 
     val uiState: StateFlow<CasheroUiState> = combine(
         preferences.settings,
@@ -88,9 +281,8 @@ class CasheroViewModel(
         _historyFilters,
         _isUnlocked,
         _pendingRecoveryPhrase,
-        _quoteVisible,
-        _lastAnalysis,
-        _lastCheckin,
+        extraUiFlow,
+        aiAndSyncFlow,
     ) { values ->
         val settings = values[0] as UserSettings
         val workspace = values[1] as WorkspaceData
@@ -100,13 +292,30 @@ class CasheroViewModel(
         val unlocked = values[5] as Boolean
         @Suppress("UNCHECKED_CAST")
         val recovery = values[6] as List<String>?
-        val quoteVis = values[7] as Boolean
-        val analysis = values[8] as String?
-        val checkin = values[9] as String?
+        val extra = values[7] as ExtraUi
+        val aiSync = values[8] as AiAndSyncUi
 
         if (!_pinGateInitialized.value) {
             _pinGateInitialized.value = true
             _isUnlocked.value = !settings.pinEnabled
+        }
+
+        if (settings.onboardingComplete) {
+            checkPeriodicDueAlerts(workspace, settings)
+            if (!settings.demoMode) {
+                val monthSpent = FinanceEngine.monthExpenses(workspace, activeMonth).sumOf { it.amountMinor }
+                val widgetSig = "$activeMonth|$monthSpent|${settings.monthlyBudgetMinor}|${settings.currency}"
+                if (widgetSig != lastWidgetSignature) {
+                    lastWidgetSignature = widgetSig
+                    CasheroSummaryWidget.updateSummary(
+                        context = appContext,
+                        spentMinor = monthSpent,
+                        monthlyBudgetMinor = settings.monthlyBudgetMinor,
+                        currency = settings.currency,
+                        monthKey = activeMonth,
+                    )
+                }
+            }
         }
 
         CasheroUiState(
@@ -118,10 +327,18 @@ class CasheroViewModel(
             historyFilters = filters,
             isUnlocked = if (!settings.pinEnabled) true else unlocked,
             pendingRecoveryPhrase = recovery,
-            dailyQuote = FinanceEngine.dailyQuoteFallback(),
-            quoteVisible = quoteVis,
-            lastAnalysis = analysis,
-            lastCheckin = checkin,
+            dailyQuote = extra.dailyQuote,
+            quoteLoading = extra.quoteLoading,
+            quoteVisible = extra.quoteVisible,
+            lastAnalysis = extra.lastAnalysis,
+            lastCheckin = extra.lastCheckin,
+            userDisplayName = userDisplayName.orEmpty(),
+            userEmail = userEmail.orEmpty(),
+            syncStatus = aiSync.syncStatus,
+            isSyncing = aiSync.isSyncing,
+            aiLoading = aiSync.aiLoading,
+            aiError = aiSync.aiError,
+            lastFailedPrompt = aiSync.lastFailedPrompt,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -133,6 +350,10 @@ class CasheroViewModel(
     private fun currency(): String = uiState.value.settings.currency
     private fun emitMessage(msg: String) {
         _snackbarEvents.tryEmit(msg)
+    }
+
+    fun notifyUser(msg: String) {
+        emitMessage(msg)
     }
 
     fun selectMonth(monthKey: String) {
@@ -151,11 +372,23 @@ class CasheroViewModel(
         _quoteVisible.value = false
     }
 
+    fun refreshDailyQuote() {
+        viewModelScope.launch {
+            _quoteLoading.value = true
+            val currentText = _dailyQuote.value.quote
+            val next = QuoteService.fetchRandomQuote(excludeQuote = currentText)
+            _dailyQuote.value = next
+            _quoteVisible.value = true
+            _quoteLoading.value = false
+        }
+    }
+
     // ─── Onboarding & Demo ─────────────────────────────────────────
     fun completeOnboarding(profile: String, currency: String, budgetInput: String) {
         viewModelScope.launch {
             val budgetMinor = MoneyUtils.toMinorUnits(budgetInput, currency)?.takeIf { it > 0L }
             preferences.completeOnboarding(profile, currency, budgetMinor)
+            mirrorSettingsToCloud()
             emitMessage("Welcome to Cashero AI!")
         }
     }
@@ -205,6 +438,7 @@ class CasheroViewModel(
     fun setCurrency(code: String) {
         viewModelScope.launch {
             preferences.updateCurrency(code)
+            mirrorSettingsToCloud()
             emitMessage("Currency set to $code.")
         }
     }
@@ -212,6 +446,7 @@ class CasheroViewModel(
     fun setProfile(profile: String) {
         viewModelScope.launch {
             preferences.updateProfile(profile)
+            mirrorSettingsToCloud()
             emitMessage("Profile switched to ${profile.replaceFirstChar { it.uppercase() }}.")
         }
     }
@@ -221,6 +456,7 @@ class CasheroViewModel(
             val trimmed = input.trim()
             if (trimmed.isEmpty()) {
                 preferences.updateMonthlyBudget(null)
+                mirrorSettingsToCloud()
                 emitMessage("Monthly budget cleared.")
                 return@launch
             }
@@ -230,11 +466,119 @@ class CasheroViewModel(
                 return@launch
             }
             preferences.updateMonthlyBudget(minor)
+            mirrorSettingsToCloud()
             emitMessage("Monthly budget saved.")
         }
     }
 
-    // ─── PIN Security ──────────────────────────────────────────────
+    fun setCategoryBudget(category: String, input: String) {
+        viewModelScope.launch {
+            val trimmed = input.trim()
+            if (trimmed.isEmpty()) {
+                preferences.updateCategoryBudget(category, null)
+                mirrorSettingsToCloud()
+                emitMessage("$category limit removed.")
+                return@launch
+            }
+            val minor = MoneyUtils.toMinorUnits(trimmed, currency())
+            if (minor == null || minor <= 0L) {
+                emitMessage("Enter a valid positive limit for $category.")
+                return@launch
+            }
+            preferences.updateCategoryBudget(category, minor)
+            mirrorSettingsToCloud()
+            emitMessage("$category limit set to ${MoneyUtils.formatMinor(minor, currency())}.")
+        }
+    }
+
+    fun updateNotificationSettings(
+        enabled: Boolean? = null,
+        thresholdPct: Int? = null,
+        budgetLimits: Boolean? = null,
+        unusualSpending: Boolean? = null,
+        recurringDue: Boolean? = null,
+        goalsAndPayouts: Boolean? = null,
+        weeklyCheckin: Boolean? = null,
+        dailyReminder: Boolean? = null,
+    ) {
+        viewModelScope.launch {
+            preferences.updateNotificationSettings(
+                enabled = enabled,
+                thresholdPct = thresholdPct,
+                budgetLimits = budgetLimits,
+                unusualSpending = unusualSpending,
+                recurringDue = recurringDue,
+                goalsAndPayouts = goalsAndPayouts,
+                weeklyCheckin = weeklyCheckin,
+                dailyReminder = dailyReminder,
+            )
+        }
+    }
+
+    fun sendTestNotification() {
+        val posted = NotificationHelper.postNotification(
+            context = appContext,
+            channelId = NotificationHelper.CHANNEL_BUDGET,
+            notificationId = 9901,
+            title = "Cashero Budget Alert Test",
+            message = "Alerts are active! You'll be notified when category or monthly spending passes ${uiState.value.settings.budgetAlertThresholdPct}%.",
+            highPriority = true,
+            targetAction = NotificationHelper.ACTION_BUDGET_ALERTS,
+        )
+        emitMessage(
+            if (posted) "Test notification sent!"
+            else "Enable notification permission in Android settings to receive banner alerts."
+        )
+    }
+
+    fun toggleHideBalances() {
+        viewModelScope.launch {
+            val next = !uiState.value.settings.hideBalances
+            preferences.updateHideBalances(next)
+        }
+    }
+
+    fun setHideBalances(hidden: Boolean) {
+        viewModelScope.launch { preferences.updateHideBalances(hidden) }
+    }
+
+    fun setAutoLockTimeout(seconds: Int) {
+        viewModelScope.launch {
+            preferences.updateAutoLockTimeout(seconds)
+            val label = when (seconds) {
+                0 -> "immediately"
+                60 -> "after 1 min"
+                300 -> "after 5 min"
+                else -> "disabled"
+            }
+            emitMessage("Auto-lock set to $label.")
+        }
+    }
+
+    fun lockApp() {
+        if (uiState.value.settings.pinEnabled) {
+            _isUnlocked.value = false
+        }
+    }
+
+    fun onAppResumedAfter(elapsedMillis: Long) {
+        val s = uiState.value.settings
+        if (!s.pinEnabled) return
+        val timeout = s.autoLockTimeoutSeconds
+        if (timeout >= 0 && elapsedMillis >= timeout * 1000L) {
+            _isUnlocked.value = false
+        }
+    }
+
+    fun updateBusinessDetails(name: String, email: String, address: String, paymentDetails: String) {
+        viewModelScope.launch {
+            preferences.updateBusinessDetails(name, email, address, paymentDetails)
+            mirrorSettingsToCloud()
+            emitMessage("Invoice business details saved.")
+        }
+    }
+
+    // ─── PIN & Biometric Security ──────────────────────────────────
     fun unlockWithPin(pin: String): Boolean {
         val s = uiState.value.settings
         val ok = PinSecurity.verifyPin(pin, s.pinHash, s.pinSalt)
@@ -242,6 +586,27 @@ class CasheroViewModel(
             _isUnlocked.value = true
         }
         return ok
+    }
+
+    fun unlockWithBiometric() {
+        _isUnlocked.value = true
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.updateBiometricEnabled(enabled)
+            emitMessage(if (enabled) "Biometric unlock enabled." else "Biometric unlock disabled.")
+        }
+    }
+
+    suspend fun scanReceipt(bitmap: Bitmap): Result<ReceiptScanResult> {
+        return try {
+            Result.success(geminiAi.scanReceipt(bitmap, currency()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun setupPin(pin: String) {
@@ -295,6 +660,9 @@ class CasheroViewModel(
         recurringFrequency: String = "",
         incomeStreamId: String? = null,
         projectId: String? = null,
+        wallet: String = "Cash",
+        splitParticipants: String = "",
+        splitOwedMinor: Long = 0L,
     ) {
         val curr = currency()
         val amountMinor = MoneyUtils.toMinorUnits(amountInput, curr)
@@ -324,6 +692,7 @@ class CasheroViewModel(
                     lastLoggedMonthKey = MoneyUtils.expenseMonthKey(safeDate),
                 )
                 repository.saveRecurring(rule, demo)
+                mirrorToCloud(demo) { cloudSync.pushRecurring(rule) }
                 recurringId = rule.id
             }
 
@@ -338,29 +707,204 @@ class CasheroViewModel(
                 recurringId = recurringId,
                 incomeStreamId = incomeStreamId?.takeIf { it.isNotBlank() },
                 projectId = projectId?.takeIf { it.isNotBlank() },
+                wallet = wallet.ifBlank { "Cash" },
+                splitParticipants = splitParticipants.trim().take(200),
+                splitOwedMinor = splitOwedMinor.coerceAtLeast(0L),
+                splitSettled = false,
                 demo = demo,
             )
             repository.saveExpense(expense, demo)
+            mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
 
-            val unusual = FinanceEngine.getUnusualTransaction(uiState.value.workspace.expenses, expense)
+            val prevExpenses = uiState.value.workspace.expenses
+            val unusual = FinanceEngine.getUnusualTransaction(prevExpenses, expense)
             if (unusual != null) {
+                val msg = "Unusually large ${expense.category} expense: ${MoneyUtils.formatMinor(expense.amountMinor, curr)} is >3× your recent typical amount (${MoneyUtils.formatMinor(unusual.typicalAmountMinor, curr)})."
                 repository.saveNotification(
-                    AppNotification(
-                        id = FinanceEngine.newId(),
-                        type = "suspicious",
-                        message = "Unusually large ${expense.category} expense: ${MoneyUtils.formatMinor(expense.amountMinor, curr)} is >3× your recent typical amount (${MoneyUtils.formatMinor(unusual.typicalAmountMinor, curr)})."
-                    ),
+                    AppNotification(id = FinanceEngine.newId(), type = "suspicious", message = msg),
                     demo
                 )
+                if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyUnusualSpending) {
+                    NotificationHelper.postNotification(
+                        context = appContext,
+                        channelId = NotificationHelper.CHANNEL_SPENDING,
+                        notificationId = ("unusual_${expense.id}").hashCode(),
+                        title = "Unusual ${expense.category} Expense",
+                        message = msg,
+                        targetAction = NotificationHelper.ACTION_HISTORY,
+                    )
+                }
             }
+
+            evaluateBudgetAlertsAfterExpense(expense, prevExpenses, demo)
             emitMessage("Added ${MoneyUtils.formatMinor(amountMinor, curr)} to ${expense.category}.")
+        }
+    }
+
+    private suspend fun evaluateBudgetAlertsAfterExpense(
+        added: Expense,
+        previousExpenses: List<Expense>,
+        demo: Boolean,
+    ) {
+        val settings = uiState.value.settings
+        if (!settings.notifyBudgetLimits) return
+        val curr = settings.currency
+        val threshold = settings.budgetAlertThresholdPct
+        val monthKey = MoneyUtils.expenseMonthKey(added.date)
+        val prevMonthExps = previousExpenses.filter { !it.excludedFromSpending && MoneyUtils.expenseMonthKey(it.date) == monthKey }
+
+        // 1. Category budget limit check
+        val catLimit = settings.categoryBudgets[added.category]
+        if (catLimit != null && catLimit > 0L) {
+            val prevCat = prevMonthExps.filter { it.category == added.category }.sumOf { it.amountMinor }
+            val newCat = prevCat + added.amountMinor
+            val prevPct = ((prevCat.toDouble() / catLimit.toDouble()) * 100.0).toInt()
+            val newPct = ((newCat.toDouble() / catLimit.toDouble()) * 100.0).toInt()
+
+            when {
+                newPct >= 100 && prevPct < 100 -> {
+                    val over = newCat - catLimit
+                    val msg = "${added.category} budget exceeded! ${MoneyUtils.formatMinor(newCat, curr)} spent of ${MoneyUtils.formatMinor(catLimit, curr)} (${MoneyUtils.formatMinor(over, curr)} over)."
+                    repository.saveNotification(AppNotification(FinanceEngine.newId(), "budget", msg), demo)
+                    if (settings.notificationsEnabled) {
+                        NotificationHelper.postNotification(
+                            appContext, NotificationHelper.CHANNEL_BUDGET,
+                            ("cat_over_${added.category}_$monthKey").hashCode(),
+                            "${added.category} Limit Exceeded", msg, highPriority = true,
+                            targetAction = NotificationHelper.ACTION_BUDGET_ALERTS,
+                        )
+                    }
+                }
+                newPct >= threshold && prevPct < threshold -> {
+                    val msg = "${added.category} spending reached $newPct% of your ${MoneyUtils.formatMinor(catLimit, curr)} limit."
+                    repository.saveNotification(AppNotification(FinanceEngine.newId(), "budget", msg), demo)
+                    if (settings.notificationsEnabled) {
+                        NotificationHelper.postNotification(
+                            appContext, NotificationHelper.CHANNEL_BUDGET,
+                            ("cat_warn_${added.category}_$monthKey").hashCode(),
+                            "${added.category} Budget Warning", msg, highPriority = true,
+                            targetAction = NotificationHelper.ACTION_BUDGET_ALERTS,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Overall monthly budget check
+        val monthlyLimit = settings.monthlyBudgetMinor
+        if (monthlyLimit != null && monthlyLimit > 0L) {
+            val prevTotal = prevMonthExps.sumOf { it.amountMinor }
+            val newTotal = prevTotal + added.amountMinor
+            val prevPct = ((prevTotal.toDouble() / monthlyLimit.toDouble()) * 100.0).toInt()
+            val newPct = ((newTotal.toDouble() / monthlyLimit.toDouble()) * 100.0).toInt()
+            when {
+                newPct >= 100 && prevPct < 100 -> {
+                    val msg = "Monthly budget exceeded! ${MoneyUtils.formatMinor(newTotal, curr)} spent of ${MoneyUtils.formatMinor(monthlyLimit, curr)}."
+                    repository.saveNotification(AppNotification(FinanceEngine.newId(), "budget", msg), demo)
+                    if (settings.notificationsEnabled) {
+                        NotificationHelper.postNotification(
+                            appContext, NotificationHelper.CHANNEL_BUDGET,
+                            ("month_over_$monthKey").hashCode(),
+                            "Monthly Budget Exceeded", msg, highPriority = true,
+                            targetAction = NotificationHelper.ACTION_BUDGET_ALERTS,
+                        )
+                    }
+                }
+                newPct >= threshold && prevPct < threshold -> {
+                    val msg = "You've used $newPct% of your ${MoneyUtils.formatMinor(monthlyLimit, curr)} monthly budget."
+                    repository.saveNotification(AppNotification(FinanceEngine.newId(), "budget", msg), demo)
+                    if (settings.notificationsEnabled) {
+                        NotificationHelper.postNotification(
+                            appContext, NotificationHelper.CHANNEL_BUDGET,
+                            ("month_warn_$monthKey").hashCode(),
+                            "Approaching Monthly Budget", msg, highPriority = true,
+                            targetAction = NotificationHelper.ACTION_BUDGET_ALERTS,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkPeriodicDueAlerts(workspace: WorkspaceData, settings: UserSettings) {
+        val today = LocalDate.now()
+        val key = "${today}|${settings.demoMode}"
+        if (lastAlertedPeriodKey == key) return
+        lastAlertedPeriodKey = key
+
+        val monthKey = MoneyUtils.currentMonthKey()
+        if (settings.notifyRecurringDue && settings.notificationsEnabled) {
+            val dueRules = workspace.recurring.filter { rule ->
+                rule.lastLoggedMonthKey != monthKey && rule.dayOfMonth <= today.dayOfMonth + 2
+            }
+            if (dueRules.isNotEmpty()) {
+                val names = dueRules.take(2).joinToString(", ") { it.name }
+                val extra = if (dueRules.size > 2) " +${dueRules.size - 2} more" else ""
+                NotificationHelper.postNotification(
+                    appContext,
+                    NotificationHelper.CHANNEL_RECURRING,
+                    ("rec_due_$monthKey").hashCode(),
+                    "Recurring Bills Due Soon",
+                    "$names$extra scheduled around now. Tap to review and log.",
+                    targetAction = NotificationHelper.ACTION_RECURRING,
+                )
+            }
+            val overdueInvoices = workspace.invoices.filter { inv ->
+                inv.status != "cancelled" && inv.dueDate < today.toString() &&
+                    FinanceEngine.getInvoiceBalances(inv).outstandingMinor > 0L
+            }
+            if (overdueInvoices.isNotEmpty()) {
+                NotificationHelper.postNotification(
+                    appContext,
+                    NotificationHelper.CHANNEL_RECURRING,
+                    ("inv_overdue_${today.toString()}").hashCode(),
+                    "${overdueInvoices.size} Overdue Invoice${if (overdueInvoices.size > 1) "s" else ""}",
+                    "You have unpaid freelancer invoices past their due date.",
+                    targetAction = NotificationHelper.ACTION_FREELANCER,
+                )
+            }
+        }
+    }
+
+    fun updateExpense(updated: Expense) {
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.saveExpense(updated, demo)
+            mirrorToCloud(demo) { cloudSync.pushExpense(updated) }
+            emitMessage("Transaction updated.")
+        }
+    }
+
+    fun settleSplit(expense: Expense) {
+        viewModelScope.launch {
+            val demo = isDemo()
+            val updated = expense.copy(splitSettled = true)
+            repository.saveExpense(updated, demo)
+            mirrorToCloud(demo) { cloudSync.pushExpense(updated) }
+            emitMessage("Split marked as paid back.")
         }
     }
 
     fun deleteExpense(id: String) {
         viewModelScope.launch {
-            repository.deleteExpense(id, isDemo())
-            emitMessage("Transaction deleted.")
+            val demo = isDemo()
+            val removed = uiState.value.workspace.expenses.firstOrNull { it.id == id }
+            repository.deleteExpense(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteExpense(id) }
+            if (removed != null) {
+                _undoDeleteEvents.tryEmit(removed)
+            } else {
+                emitMessage("Transaction deleted.")
+            }
+        }
+    }
+
+    fun restoreExpense(expense: Expense) {
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.saveExpense(expense, demo)
+            mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
+            emitMessage("Transaction restored.")
         }
     }
 
@@ -387,13 +931,16 @@ class CasheroViewModel(
                 demo = demo,
             )
             repository.savePayout(payout, demo)
+            mirrorToCloud(demo) { cloudSync.pushPayout(payout) }
             emitMessage("Payout saved for ${MoneyUtils.monthShortName(zeroBasedMonth)} $year.")
         }
     }
 
     fun deletePayout(id: String) {
         viewModelScope.launch {
-            repository.deletePayout(id, isDemo())
+            val demo = isDemo()
+            repository.deletePayout(id, demo)
+            mirrorToCloud(demo) { cloudSync.deletePayout(id) }
             emitMessage("Payout removed.")
         }
     }
@@ -408,17 +955,17 @@ class CasheroViewModel(
         }
         val savedMinor = MoneyUtils.toMinorUnits(savedInput, curr)?.coerceAtLeast(0L) ?: 0L
         viewModelScope.launch {
-            repository.saveGoal(
-                SavingsGoal(
-                    id = FinanceEngine.newId(),
-                    name = name.trim(),
-                    targetMinor = targetMinor,
-                    savedMinor = savedMinor,
-                    deadline = deadline.trim(),
-                    incomeStreamId = incomeStreamId?.takeIf { it.isNotBlank() },
-                ),
-                isDemo()
+            val demo = isDemo()
+            val goal = SavingsGoal(
+                id = FinanceEngine.newId(),
+                name = name.trim(),
+                targetMinor = targetMinor,
+                savedMinor = savedMinor,
+                deadline = deadline.trim(),
+                incomeStreamId = incomeStreamId?.takeIf { it.isNotBlank() },
             )
+            repository.saveGoal(goal, demo)
+            mirrorToCloud(demo) { cloudSync.pushGoal(goal) }
             emitMessage("Savings goal “${name.trim()}” created.")
         }
     }
@@ -432,17 +979,30 @@ class CasheroViewModel(
         }
         val goal = uiState.value.workspace.goals.firstOrNull { it.id == goalId } ?: return
         viewModelScope.launch {
+            val demo = isDemo()
             val updated = goal.copy(savedMinor = goal.savedMinor + addMinor)
-            repository.saveGoal(updated, isDemo())
+            repository.saveGoal(updated, demo)
+            mirrorToCloud(demo) { cloudSync.pushGoal(updated) }
             if (updated.savedMinor >= updated.targetMinor && goal.savedMinor < goal.targetMinor) {
-                repository.saveNotification(
-                    AppNotification(
-                        id = FinanceEngine.newId(),
-                        type = "goal",
-                        message = "Goal reached! You hit your target for “${goal.name}”."
-                    ),
-                    isDemo()
-                )
+                val msg = "Goal reached! You hit your target for “${goal.name}”."
+                repository.saveNotification(AppNotification(FinanceEngine.newId(), "goal", msg), demo)
+                if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyGoalsAndPayouts) {
+                    NotificationHelper.postNotification(
+                        appContext, NotificationHelper.CHANNEL_GOALS,
+                        ("goal_100_${goal.id}").hashCode(),
+                        "Savings Goal Reached!", msg
+                    )
+                }
+            } else if (updated.targetMinor > 0L && updated.savedMinor >= updated.targetMinor / 2 && goal.savedMinor < goal.targetMinor / 2) {
+                val msg = "Halfway there! You reached 50% of “${goal.name}”."
+                repository.saveNotification(AppNotification(FinanceEngine.newId(), "goal", msg), demo)
+                if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyGoalsAndPayouts) {
+                    NotificationHelper.postNotification(
+                        appContext, NotificationHelper.CHANNEL_GOALS,
+                        ("goal_50_${goal.id}").hashCode(),
+                        "Goal Milestone: 50%", msg
+                    )
+                }
             }
             emitMessage("Added ${MoneyUtils.formatMinor(addMinor, curr)} to ${goal.name}.")
         }
@@ -450,7 +1010,9 @@ class CasheroViewModel(
 
     fun deleteGoal(id: String) {
         viewModelScope.launch {
-            repository.deleteGoal(id, isDemo())
+            val demo = isDemo()
+            repository.deleteGoal(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteGoal(id) }
             emitMessage("Goal deleted.")
         }
     }
@@ -464,18 +1026,18 @@ class CasheroViewModel(
             return
         }
         viewModelScope.launch {
-            repository.saveRecurring(
-                RecurringRule(
-                    id = FinanceEngine.newId(),
-                    name = name.trim(),
-                    amountMinor = amountMinor,
-                    currency = curr,
-                    category = ExpenseCategory.fromLabel(category).label,
-                    frequency = frequency,
-                    dayOfMonth = dayOfMonth.coerceIn(1, 31),
-                ),
-                isDemo()
+            val demo = isDemo()
+            val rule = RecurringRule(
+                id = FinanceEngine.newId(),
+                name = name.trim(),
+                amountMinor = amountMinor,
+                currency = curr,
+                category = ExpenseCategory.fromLabel(category).label,
+                frequency = frequency,
+                dayOfMonth = dayOfMonth.coerceIn(1, 31),
             )
+            repository.saveRecurring(rule, demo)
+            mirrorToCloud(demo) { cloudSync.pushRecurring(rule) }
             emitMessage("Recurring rule saved.")
         }
     }
@@ -484,63 +1046,87 @@ class CasheroViewModel(
         viewModelScope.launch {
             val today = MoneyUtils.todayIso()
             val demo = isDemo()
-            repository.saveExpense(
-                Expense(
-                    id = FinanceEngine.newId(),
-                    amountMinor = rule.amountMinor,
-                    currency = rule.currency,
-                    category = rule.category,
-                    date = today,
-                    note = rule.name,
-                    tags = listOf("recurring"),
-                    recurringId = rule.id,
-                    demo = demo,
-                ),
-                demo
+            val expense = Expense(
+                id = FinanceEngine.newId(),
+                amountMinor = rule.amountMinor,
+                currency = rule.currency,
+                category = rule.category,
+                date = today,
+                note = rule.name,
+                tags = listOf("recurring"),
+                recurringId = rule.id,
+                demo = demo,
             )
-            repository.saveRecurring(rule.copy(lastLoggedMonthKey = MoneyUtils.currentMonthKey()), demo)
+            val updatedRule = rule.copy(lastLoggedMonthKey = MoneyUtils.currentMonthKey())
+            repository.saveExpense(expense, demo)
+            repository.saveRecurring(updatedRule, demo)
+            mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
+            mirrorToCloud(demo) { cloudSync.pushRecurring(updatedRule) }
             emitMessage("Logged ${rule.name}.")
         }
     }
 
     fun deleteRecurring(id: String) {
         viewModelScope.launch {
-            repository.deleteRecurring(id, isDemo())
+            val demo = isDemo()
+            repository.deleteRecurring(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteRecurring(id) }
             emitMessage("Recurring rule deleted.")
         }
     }
 
-    // ─── Intelligence Assistant ────────────────────────────────────
+    // ─── Intelligence Assistant (Gemini via Firebase AI Logic) ─────
     fun sendAssistantMessage(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || _aiLoading.value) return
         viewModelScope.launch {
             val demo = isDemo()
-            val curr = currency()
-            repository.saveAssistantMessage(
-                AssistantMessage(id = FinanceEngine.newId(), isUser = true, text = trimmed),
-                demo
-            )
-            val action = IntelligenceEngine.parseAssistantAction(trimmed, curr)
-            val reply = if (action != null) {
-                AssistantMessage(
+            val userMsg = AssistantMessage(id = FinanceEngine.newId(), isUser = true, text = trimmed)
+            repository.saveAssistantMessage(userMsg, demo)
+            _aiError.value = null
+            _lastFailedPrompt.value = null
+            _aiLoading.value = true
+            try {
+                val snapshot = uiState.value
+                val result = geminiAi.chat(
+                    userMessage = trimmed,
+                    history = snapshot.workspace.assistantMessages + userMsg,
+                    workspace = snapshot.workspace,
+                    settings = snapshot.settings,
+                    activeMonthKey = snapshot.activeMonthKey,
+                )
+                val reply = AssistantMessage(
                     id = FinanceEngine.newId(),
                     isUser = false,
-                    text = IntelligenceEngine.describeAction(action, curr),
+                    text = result.replyText,
                     timestamp = System.currentTimeMillis() + 1,
-                    pendingAction = action,
+                    pendingAction = result.pendingAction,
                 )
-            } else {
-                val answer = IntelligenceEngine.buildLocalAnswer(trimmed, uiState.value.workspace, uiState.value.settings)
-                AssistantMessage(
-                    id = FinanceEngine.newId(),
-                    isUser = false,
-                    text = answer,
-                    timestamp = System.currentTimeMillis() + 1,
-                )
+                repository.saveAssistantMessage(reply, demo)
+            } catch (e: TimeoutCancellationException) {
+                _aiError.value = "Gemini took too long to respond. Please tap retry."
+                _lastFailedPrompt.value = trimmed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiError.value = e.message ?: "Unable to reach Gemini right now. Please try again."
+                _lastFailedPrompt.value = trimmed
+            } finally {
+                _aiLoading.value = false
             }
-            repository.saveAssistantMessage(reply, demo)
         }
+    }
+
+    fun retryLastAiMessage() {
+        val prompt = _lastFailedPrompt.value ?: return
+        _aiError.value = null
+        _lastFailedPrompt.value = null
+        sendAssistantMessage(prompt)
+    }
+
+    fun dismissAiError() {
+        _aiError.value = null
+        _lastFailedPrompt.value = null
     }
 
     fun applyAssistantAction(message: AssistantMessage) {
@@ -550,49 +1136,52 @@ class CasheroViewModel(
             val curr = currency()
             when (action.type) {
                 "expense" -> {
-                    repository.saveExpense(
-                        Expense(
-                            id = FinanceEngine.newId(),
-                            amountMinor = action.amountMinor,
-                            currency = curr,
-                            category = action.category,
-                            date = action.date.ifBlank { MoneyUtils.todayIso() },
-                            note = action.description,
-                            demo = demo,
-                        ),
-                        demo
+                    val expense = Expense(
+                        id = FinanceEngine.newId(),
+                        amountMinor = action.amountMinor,
+                        currency = curr,
+                        category = action.category,
+                        date = action.date.ifBlank { MoneyUtils.todayIso() },
+                        note = action.description,
+                        demo = demo,
                     )
+                    repository.saveExpense(expense, demo)
+                    mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
                     emitMessage("Expense added from Cashero Intelligence.")
                 }
                 "income" -> {
-                    repository.saveIncomeRecord(
-                        IncomeRecord(
-                            id = FinanceEngine.newId(),
-                            description = action.description,
-                            amountMinor = action.amountMinor,
-                            currency = curr,
-                            date = action.date.ifBlank { MoneyUtils.todayIso() },
-                            exchangeRate = 1.0,
-                            baseAmountMinor = action.amountMinor,
-                            baseCurrency = curr,
-                        ),
-                        demo
+                    val rec = IncomeRecord(
+                        id = FinanceEngine.newId(),
+                        description = action.description,
+                        amountMinor = action.amountMinor,
+                        currency = curr,
+                        date = action.date.ifBlank { MoneyUtils.todayIso() },
+                        exchangeRate = 1.0,
+                        baseAmountMinor = action.amountMinor,
+                        baseCurrency = curr,
                     )
+                    repository.saveIncomeRecord(rec, demo)
+                    mirrorToCloud(demo) { cloudSync.pushIncomeRecord(rec) }
                     emitMessage("Income recorded.")
                 }
                 "budget" -> {
                     preferences.updateMonthlyBudget(action.amountMinor)
+                    mirrorSettingsToCloud()
                     emitMessage("Monthly budget updated.")
                 }
+                "category-budget" -> {
+                    preferences.updateCategoryBudget(action.category, action.amountMinor)
+                    mirrorSettingsToCloud()
+                    emitMessage("${action.category} limit updated.")
+                }
                 "goal" -> {
-                    repository.saveGoal(
-                        SavingsGoal(
-                            id = FinanceEngine.newId(),
-                            name = action.goalName,
-                            targetMinor = action.amountMinor,
-                        ),
-                        demo
+                    val goal = SavingsGoal(
+                        id = FinanceEngine.newId(),
+                        name = action.goalName.ifBlank { "Savings Goal" },
+                        targetMinor = action.amountMinor,
                     )
+                    repository.saveGoal(goal, demo)
+                    mirrorToCloud(demo) { cloudSync.pushGoal(goal) }
                     emitMessage("Savings goal created.")
                 }
                 "goal-contribution" -> {
@@ -601,7 +1190,9 @@ class CasheroViewModel(
                             it.name.contains(action.goalName, ignoreCase = true)
                     }
                     if (goal != null) {
-                        repository.saveGoal(goal.copy(savedMinor = goal.savedMinor + action.amountMinor), demo)
+                        val updated = goal.copy(savedMinor = goal.savedMinor + action.amountMinor)
+                        repository.saveGoal(updated, demo)
+                        mirrorToCloud(demo) { cloudSync.pushGoal(updated) }
                         emitMessage("Added to ${goal.name}.")
                     } else {
                         emitMessage("No matching goal found for “${action.goalName}”.")
@@ -641,44 +1232,58 @@ class CasheroViewModel(
     fun addClient(name: String, email: String, defaultCurrency: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repository.saveClient(
-                Client(FinanceEngine.newId(), name.trim(), email.trim(), defaultCurrency),
-                isDemo()
-            )
+            val demo = isDemo()
+            val client = Client(FinanceEngine.newId(), name.trim(), email.trim(), defaultCurrency)
+            repository.saveClient(client, demo)
+            mirrorToCloud(demo) { cloudSync.pushClient(client) }
             emitMessage("Client added.")
         }
     }
 
     fun deleteClient(id: String) {
-        viewModelScope.launch { repository.deleteClient(id, isDemo()) }
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.deleteClient(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteClient(id) }
+        }
     }
 
     fun addIncomeStream(name: String, type: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repository.saveIncomeStream(IncomeStream(FinanceEngine.newId(), name.trim(), type), isDemo())
+            val demo = isDemo()
+            val stream = IncomeStream(FinanceEngine.newId(), name.trim(), type)
+            repository.saveIncomeStream(stream, demo)
+            mirrorToCloud(demo) { cloudSync.pushStream(stream) }
             emitMessage("Income stream added.")
         }
     }
 
     fun deleteIncomeStream(id: String) {
-        viewModelScope.launch { repository.deleteIncomeStream(id, isDemo()) }
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.deleteIncomeStream(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteStream(id) }
+        }
     }
 
     fun addProject(name: String, clientId: String?) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repository.saveProject(
-                Project(FinanceEngine.newId(), name.trim(), clientId?.takeIf { it.isNotBlank() }),
-                isDemo()
-            )
+            val demo = isDemo()
+            val project = Project(FinanceEngine.newId(), name.trim(), clientId?.takeIf { it.isNotBlank() })
+            repository.saveProject(project, demo)
+            mirrorToCloud(demo) { cloudSync.pushProject(project) }
             emitMessage("Project added.")
         }
     }
 
     fun toggleArchiveProject(project: Project) {
         viewModelScope.launch {
-            repository.saveProject(project.copy(archived = !project.archived), isDemo())
+            val demo = isDemo()
+            val updated = project.copy(archived = !project.archived)
+            repository.saveProject(updated, demo)
+            mirrorToCloud(demo) { cloudSync.pushProject(updated) }
         }
     }
 
@@ -705,23 +1310,23 @@ class CasheroViewModel(
         val discountMinor = MoneyUtils.toMinorUnits(discountInput, invoiceCurrency)?.coerceAtLeast(0L) ?: 0L
         val taxRate = taxRateInput.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
         viewModelScope.launch {
-            repository.saveInvoice(
-                Invoice(
-                    id = FinanceEngine.newId(),
-                    clientId = clientId,
-                    projectId = projectId?.takeIf { it.isNotBlank() },
-                    incomeStreamId = incomeStreamId?.takeIf { it.isNotBlank() },
-                    issuedDate = if (MoneyUtils.isValidIsoDate(issuedDate)) issuedDate else MoneyUtils.todayIso(),
-                    dueDate = if (MoneyUtils.isValidIsoDate(dueDate)) dueDate else LocalDate.now().plusDays(14).toString(),
-                    currency = invoiceCurrency,
-                    baseExchangeRate = if (invoiceCurrency == currency()) 1.0 else rate,
-                    status = status,
-                    lineItems = listOf(InvoiceLineItem(lineDescription.trim(), amountMinor)),
-                    discountMinor = discountMinor,
-                    taxRate = taxRate,
-                ),
-                isDemo()
+            val demo = isDemo()
+            val invoice = Invoice(
+                id = FinanceEngine.newId(),
+                clientId = clientId,
+                projectId = projectId?.takeIf { it.isNotBlank() },
+                incomeStreamId = incomeStreamId?.takeIf { it.isNotBlank() },
+                issuedDate = if (MoneyUtils.isValidIsoDate(issuedDate)) issuedDate else MoneyUtils.todayIso(),
+                dueDate = if (MoneyUtils.isValidIsoDate(dueDate)) dueDate else LocalDate.now().plusDays(14).toString(),
+                currency = invoiceCurrency,
+                baseExchangeRate = if (invoiceCurrency == currency()) 1.0 else rate,
+                status = status,
+                lineItems = listOf(InvoiceLineItem(lineDescription.trim(), amountMinor)),
+                discountMinor = discountMinor,
+                taxRate = taxRate,
             )
+            repository.saveInvoice(invoice, demo)
+            mirrorToCloud(demo) { cloudSync.pushInvoice(invoice) }
             emitMessage("Invoice created.")
         }
     }
@@ -752,14 +1357,21 @@ class CasheroViewModel(
         )
         viewModelScope.launch {
             val demo = isDemo()
-            repository.saveInvoice(invoice.copy(payments = invoice.payments + record), demo)
+            val updatedInvoice = invoice.copy(payments = invoice.payments + record)
+            repository.saveInvoice(updatedInvoice, demo)
             repository.saveIncomeRecord(record, demo)
+            mirrorToCloud(demo) { cloudSync.pushInvoice(updatedInvoice) }
+            mirrorToCloud(demo) { cloudSync.pushIncomeRecord(record) }
             emitMessage("Payment recorded.")
         }
     }
 
     fun deleteInvoice(id: String) {
-        viewModelScope.launch { repository.deleteInvoice(id, isDemo()) }
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.deleteInvoice(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteInvoice(id) }
+        }
     }
 
     fun recordOtherIncome(
@@ -780,21 +1392,21 @@ class CasheroViewModel(
         val rate = if (incomeCurrency == baseCurr) 1.0 else (exchangeRateInput.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 1.0)
         val baseMinor = MoneyUtils.convertMinor(minor, incomeCurrency, baseCurr, rate)
         viewModelScope.launch {
-            repository.saveIncomeRecord(
-                IncomeRecord(
-                    id = FinanceEngine.newId(),
-                    description = description.trim(),
-                    amountMinor = minor,
-                    currency = incomeCurrency,
-                    date = if (MoneyUtils.isValidIsoDate(date)) date else MoneyUtils.todayIso(),
-                    exchangeRate = rate,
-                    baseAmountMinor = baseMinor,
-                    baseCurrency = baseCurr,
-                    projectId = projectId?.takeIf { it.isNotBlank() },
-                    incomeStreamId = streamId?.takeIf { it.isNotBlank() },
-                ),
-                isDemo()
+            val demo = isDemo()
+            val rec = IncomeRecord(
+                id = FinanceEngine.newId(),
+                description = description.trim(),
+                amountMinor = minor,
+                currency = incomeCurrency,
+                date = if (MoneyUtils.isValidIsoDate(date)) date else MoneyUtils.todayIso(),
+                exchangeRate = rate,
+                baseAmountMinor = baseMinor,
+                baseCurrency = baseCurr,
+                projectId = projectId?.takeIf { it.isNotBlank() },
+                incomeStreamId = streamId?.takeIf { it.isNotBlank() },
             )
+            repository.saveIncomeRecord(rec, demo)
+            mirrorToCloud(demo) { cloudSync.pushIncomeRecord(rec) }
             emitMessage("Income recorded.")
         }
     }
@@ -804,6 +1416,7 @@ class CasheroViewModel(
         val paidMinor = MoneyUtils.toMinorUnits(paidInput, currency())?.coerceAtLeast(0L) ?: 0L
         viewModelScope.launch {
             preferences.updateTaxSettings(rate, paidMinor, includeExpected)
+            mirrorSettingsToCloud()
             emitMessage("Tax reserve settings saved.")
         }
     }
@@ -812,6 +1425,7 @@ class CasheroViewModel(
         val minor = MoneyUtils.toMinorUnits(targetInput, currency())?.coerceAtLeast(0L) ?: 0L
         viewModelScope.launch {
             preferences.updateEmergencyTarget(minor)
+            mirrorSettingsToCloud()
             emitMessage("Emergency fund target saved.")
         }
     }
@@ -824,16 +1438,16 @@ class CasheroViewModel(
             return
         }
         viewModelScope.launch {
-            repository.saveFundTransaction(
-                FundTransaction(
-                    id = FinanceEngine.newId(),
-                    type = type,
-                    amountMinor = minor,
-                    date = MoneyUtils.todayIso(),
-                    note = if (type == "contribution") "Emergency fund contribution" else "Emergency fund withdrawal",
-                ),
-                isDemo()
+            val demo = isDemo()
+            val tx = FundTransaction(
+                id = FinanceEngine.newId(),
+                type = type,
+                amountMinor = minor,
+                date = MoneyUtils.todayIso(),
+                note = if (type == "contribution") "Emergency fund contribution" else "Emergency fund withdrawal",
             )
+            repository.saveFundTransaction(tx, demo)
+            mirrorToCloud(demo) { cloudSync.pushFundTransaction(tx) }
             emitMessage(if (type == "contribution") "Contribution recorded." else "Withdrawal recorded.")
         }
     }
@@ -861,7 +1475,12 @@ class CasheroViewModel(
             "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}" !in existingKeys
         }
         viewModelScope.launch {
-            if (unique.isNotEmpty()) repository.saveExpenses(unique, isDemo = false)
+            if (unique.isNotEmpty()) {
+                repository.saveExpenses(unique, isDemo = false)
+                unique.forEach { expense ->
+                    mirrorToCloud(demo = false) { cloudSync.pushExpense(expense) }
+                }
+            }
             val skipped = result.expenses.size - unique.size
             emitMessage("Imported ${unique.size} expenses (${skipped} duplicates skipped, ${result.ignoredCount} credits ignored).")
         }
@@ -884,7 +1503,13 @@ class CasheroViewModel(
                     taxPaidMinor = backup.taxPaidMinor,
                     includeExpectedTaxIncome = backup.includeExpectedTaxIncome,
                     emergencyFundMonthlyTargetMinor = backup.emergencyFundMonthlyTargetMinor,
+                    categoryBudgets = backup.categoryBudgets,
                 )
+                val restoredWorkspace = repository.observeWorkspace(isDemo = false).first()
+                val restoredSettings = preferences.settings.first()
+                mirrorToCloud(demo = false) {
+                    cloudSync.uploadLocalWorkspace(restoredWorkspace, restoredSettings)
+                }
                 emitMessage("Backup restored successfully.")
             }
         }.onFailure {
@@ -910,9 +1535,24 @@ class CasheroViewModel(
     class Factory(
         private val repository: CasheroRepository,
         private val preferences: PreferencesRepository,
+        private val appContext: Context,
+        private val userId: String,
+        private val userDisplayName: String?,
+        private val userEmail: String?,
+        private val cloudSync: CloudSyncRepository,
+        private val geminiAi: GeminiAiService,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            CasheroViewModel(repository, preferences) as T
+            CasheroViewModel(
+                repository = repository,
+                preferences = preferences,
+                appContext = appContext.applicationContext,
+                userId = userId,
+                userDisplayName = userDisplayName,
+                userEmail = userEmail,
+                cloudSync = cloudSync,
+                geminiAi = geminiAi,
+            ) as T
     }
 }

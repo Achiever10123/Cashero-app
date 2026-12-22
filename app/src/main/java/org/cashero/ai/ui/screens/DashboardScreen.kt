@@ -20,11 +20,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.TrendingUp
@@ -50,13 +54,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.FinanceEngine
+import org.cashero.ai.domain.IntelligenceEngine
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.ui.CasheroUiState
 import org.cashero.ai.ui.components.CasheroCard
 import org.cashero.ai.ui.components.EmptyStateView
 import org.cashero.ai.ui.components.ExpenseRow
+import org.cashero.ai.ui.components.LocalPrivacyMode
 import org.cashero.ai.ui.components.MonthPillRow
 import org.cashero.ai.ui.components.SectionLabel
 import org.cashero.ai.ui.components.StatTile
@@ -71,10 +78,15 @@ fun DashboardScreen(
     state: CasheroUiState,
     onSelectMonth: (String) -> Unit,
     onDismissQuote: () -> Unit,
+    onRefreshQuote: () -> Unit,
     onOpenQuickAdd: () -> Unit,
     onViewHistory: () -> Unit,
+    onOpenIntel: () -> Unit = {},
+    onEditExpense: (Expense) -> Unit = {},
+    onSettleSplit: (Expense) -> Unit = {},
 ) {
     val currency = state.settings.currency
+    val hidden = LocalPrivacyMode.current
     val monthKey = state.activeMonthKey
     val monthExps = remember(state.workspace, monthKey) {
         FinanceEngine.monthExpenses(state.workspace, monthKey)
@@ -105,10 +117,22 @@ fun DashboardScreen(
     val elapsedDays = if (monthKey == MoneyUtils.currentMonthKey()) LocalDate.now().dayOfMonth.coerceAtLeast(1) else daysInMonth
     val projectedMinor = ((spentMinor.toDouble() / elapsedDays.toDouble()) * daysInMonth.toDouble()).toLong()
     val monthOptions = remember { MoneyUtils.recentMonthKeys(6).reversed() }
+    val streakDays = remember(state.workspace.expenses) {
+        FinanceEngine.computeLoggingStreakDays(state.workspace.expenses)
+    }
+    val topRecommendation = remember(state.workspace, state.settings) {
+        IntelligenceEngine.buildContextualRecommendations(state.workspace, state.settings).firstOrNull()
+    }
+    val unsettledSplits = remember(state.workspace.expenses) {
+        FinanceEngine.unsettledSplits(state.workspace.expenses)
+    }
+    val walletTotals = remember(monthExps) {
+        FinanceEngine.walletTotals(monthExps)
+    }
     var insightsExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Month switcher pills
@@ -146,6 +170,14 @@ fun DashboardScreen(
                                 text = "— ${state.dailyQuote.author}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CasheroTheme.colors.textMuted,
+                            )
+                        }
+                        IconButton(onClick = onRefreshQuote, enabled = !state.quoteLoading) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Refresh quote",
+                                tint = CasheroTheme.colors.accent,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(onClick = onDismissQuote) {
@@ -222,21 +254,162 @@ fun DashboardScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = MoneyUtils.formatMinor(savedMinor, currency),
+                            text = MoneyUtils.formatOrMask(savedMinor, currency, hidden),
                             style = MaterialTheme.typography.displayLarge.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = if (savedMinor >= 0L) colors.textPrimary else colors.red,
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (incomeMinor > 0L) {
+                                    val rate = ((savedMinor.toDouble() / incomeMinor.toDouble()) * 100.0).roundToInt()
+                                    "$rate% savings rate · ${monthExps.size} entries"
+                                } else {
+                                    "Record income to see savings rate"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (streakDays > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.yellow.copy(alpha = 0.16f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.LocalFireDepartment,
+                                            contentDescription = "Logging streak",
+                                            tint = colors.yellow,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            "${streakDays}d streak",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.yellow,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact AI Insight Card on Home
+        if (topRecommendation != null) {
+            item {
+                val colors = CasheroTheme.colors
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.accent.copy(alpha = if (colors.isDark) 0.12f else 0.08f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.accent.copy(alpha = 0.28f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenIntel() },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = topRecommendation.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = topRecommendation.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                            )
+                        }
                         Text(
-                            text = if (incomeMinor > 0L) {
-                                val rate = ((savedMinor.toDouble() / incomeMinor.toDouble()) * 100.0).roundToInt()
-                                "$rate% savings rate across ${monthExps.size} transactions"
-                            } else {
-                                "Record your payout or income to see savings rate"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
+                            text = "Ask AI",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accent,
                         )
+                    }
+                }
+            }
+        }
+
+        // Who Owes You (unsettled split bills)
+        if (unsettledSplits.isNotEmpty()) {
+            item {
+                val owedTotal = unsettledSplits.sumOf { it.splitOwedMinor }
+                CasheroCard(
+                    containerColor = CasheroTheme.colors.yellow.copy(alpha = 0.08f),
+                    contentPadding = PaddingValues(14.dp),
+                ) {
+                    SectionLabel(
+                        text = "Who Owes You",
+                        trailing = {
+                            Text(
+                                MoneyUtils.formatOrMask(owedTotal, currency, hidden),
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                                fontWeight = FontWeight.Bold,
+                                color = CasheroTheme.colors.yellow,
+                            )
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    unsettledSplits.take(3).forEach { exp ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Group, contentDescription = null, tint = CasheroTheme.colors.yellow, modifier = Modifier.size(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    exp.splitParticipants.ifBlank { exp.note.ifBlank { "Split expense" } },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CasheroTheme.colors.textPrimary,
+                                )
+                                Text(
+                                    "${exp.date} · ${MoneyUtils.formatOrMask(exp.splitOwedMinor, currency, hidden)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CasheroTheme.colors.textMuted,
+                                )
+                            }
+                            TextButton(onClick = { onSettleSplit(exp) }) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Paid")
+                            }
+                        }
                     }
                 }
             }
@@ -248,7 +421,7 @@ fun DashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatTile(
                         label = "Total Spent",
-                        value = MoneyUtils.formatShort(spentMinor, currency),
+                        value = MoneyUtils.shortOrMask(spentMinor, currency, hidden),
                         subtitle = "${monthExps.size} entries",
                         accentColor = CasheroTheme.colors.red,
                         icon = Icons.Rounded.TrendingDown,
@@ -256,7 +429,7 @@ fun DashboardScreen(
                     )
                     StatTile(
                         label = "Income",
-                        value = MoneyUtils.formatShort(incomeMinor, currency),
+                        value = MoneyUtils.shortOrMask(incomeMinor, currency, hidden),
                         subtitle = if (incomeMinor > 0L) MoneyUtils.monthLabel(monthKey) else "Not recorded",
                         accentColor = CasheroTheme.colors.green,
                         icon = Icons.Rounded.TrendingUp,
@@ -266,7 +439,7 @@ fun DashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatTile(
                         label = "Projected",
-                        value = MoneyUtils.formatShort(projectedMinor, currency),
+                        value = MoneyUtils.shortOrMask(projectedMinor, currency, hidden),
                         subtitle = "Est. end of month",
                         accentColor = CasheroTheme.colors.teal,
                         icon = Icons.Rounded.AccountBalanceWallet,
@@ -274,12 +447,50 @@ fun DashboardScreen(
                     )
                     StatTile(
                         label = "Daily Avg",
-                        value = MoneyUtils.formatShort(spentMinor / elapsedDays, currency),
+                        value = MoneyUtils.shortOrMask(spentMinor / elapsedDays, currency, hidden),
                         subtitle = "Day $elapsedDays of $daysInMonth",
                         accentColor = CasheroTheme.colors.yellow,
                         icon = Icons.Rounded.Savings,
                         modifier = Modifier.weight(1f)
                     )
+                }
+            }
+        }
+
+        // Compact Wallets Summary
+        if (walletTotals.isNotEmpty()) {
+            item {
+                CasheroCard(contentPadding = PaddingValues(14.dp)) {
+                    SectionLabel("Spending by Wallet")
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        walletTotals.take(4).forEach { (wName, wTotal) ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = CasheroTheme.colors.cardAlt,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                                    Text(
+                                        wName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CasheroTheme.colors.textMuted,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        MoneyUtils.shortOrMask(wTotal, currency, hidden),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        fontWeight = FontWeight.Bold,
+                                        color = CasheroTheme.colors.textPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -397,12 +608,12 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "${MoneyUtils.formatMinor(spentMinor, currency)} spent",
+                        "${MoneyUtils.formatOrMask(spentMinor, currency, hidden)} spent",
                         style = MaterialTheme.typography.bodySmall,
                         color = CasheroTheme.colors.textSecondary,
                     )
                     Text(
-                        if (budgetTarget > 0L) "of ${MoneyUtils.formatMinor(budgetTarget, currency)}" else "No limit set",
+                        if (budgetTarget > 0L) "of ${MoneyUtils.formatOrMask(budgetTarget, currency, hidden)}" else "No limit set",
                         style = MaterialTheme.typography.bodySmall,
                         color = CasheroTheme.colors.textMuted,
                     )
@@ -414,7 +625,19 @@ fun DashboardScreen(
                     Spacer(Modifier.height(10.dp))
                     categoryTotals.forEach { (catName, totalMinor) ->
                         val cat = ExpenseCategory.fromLabel(catName)
-                        val share = if (spentMinor > 0L) totalMinor.toFloat() / spentMinor.toFloat() else 0f
+                        val catLimit = state.settings.categoryBudgets[cat.label]?.takeIf { it > 0L }
+                        val share = if (catLimit != null) {
+                            totalMinor.toFloat() / catLimit.toFloat()
+                        } else if (spentMinor > 0L) {
+                            totalMinor.toFloat() / spentMinor.toFloat()
+                        } else 0f
+                        val catPct = if (catLimit != null) ((totalMinor.toDouble() / catLimit.toDouble()) * 100.0).roundToInt() else null
+                        val barColor = when {
+                            catPct == null -> cat.color
+                            catPct >= 100 -> CasheroTheme.colors.red
+                            catPct >= state.settings.budgetAlertThresholdPct -> CasheroTheme.colors.yellow
+                            else -> cat.color
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -435,9 +658,13 @@ fun DashboardScreen(
                                 ) {
                                     Text(cat.label, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.textPrimary)
                                     Text(
-                                        MoneyUtils.formatMinor(totalMinor, currency),
+                                        if (catLimit != null) {
+                                            "${MoneyUtils.formatOrMask(totalMinor, currency, hidden)} / ${MoneyUtils.shortOrMask(catLimit, currency, hidden)}"
+                                        } else {
+                                            MoneyUtils.formatOrMask(totalMinor, currency, hidden)
+                                        },
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = CasheroTheme.colors.textSecondary,
+                                        color = if (catPct != null && catPct >= 100) CasheroTheme.colors.red else CasheroTheme.colors.textSecondary,
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
@@ -447,7 +674,7 @@ fun DashboardScreen(
                                         .fillMaxWidth()
                                         .height(6.dp)
                                         .clip(CircleShape),
-                                    color = cat.color,
+                                    color = barColor,
                                     trackColor = CasheroTheme.colors.cardAlt,
                                 )
                             }
@@ -478,7 +705,11 @@ fun DashboardScreen(
                     )
                 } else {
                     monthExps.take(6).forEachIndexed { idx, expense ->
-                        ExpenseRow(expense = expense, currency = currency)
+                        ExpenseRow(
+                            expense = expense,
+                            currency = currency,
+                            onClick = { onEditExpense(expense) },
+                        )
                         if (idx < minOf(monthExps.size, 6) - 1) {
                             HorizontalDivider(color = CasheroTheme.colors.border)
                         }
@@ -486,7 +717,5 @@ fun DashboardScreen(
                 }
             }
         }
-
-        item { Spacer(Modifier.height(72.dp)) }
     }
 }

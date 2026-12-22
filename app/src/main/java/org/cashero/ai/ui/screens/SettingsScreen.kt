@@ -11,8 +11,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -32,9 +37,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.domain.SupportedCurrency
 import org.cashero.ai.ui.CasheroUiState
@@ -57,9 +65,15 @@ fun SettingsScreen(
     onResetDemo: () -> Unit,
     onSetupPin: (String) -> Unit,
     onDisablePin: () -> Unit,
+    onSetBiometricEnabled: (Boolean) -> Unit = {},
+    onSetHideBalances: (Boolean) -> Unit = {},
+    onSetAutoLockTimeout: (Int) -> Unit = {},
+    onSaveBusinessDetails: (name: String, email: String, address: String, payment: String) -> Unit = { _, _, _, _ -> },
     onExportBackupJson: () -> Unit,
     onRestoreBackupJson: () -> Unit,
     onExportCsv: () -> Unit,
+    onSyncNow: () -> Unit = {},
+    onSignOut: () -> Unit = {},
 ) {
     val s = state.settings
     val curr = SupportedCurrency.fromCode(s.currency)
@@ -70,13 +84,89 @@ fun SettingsScreen(
     var showPinSetupDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // Google Account & Cloud Sync
+        item {
+            CasheroCard {
+                SectionLabel("Google Account & Cloud Sync")
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.CloudSync,
+                        contentDescription = null,
+                        tint = CasheroTheme.colors.accent,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.userDisplayName.ifBlank { "Google Account" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = CasheroTheme.colors.textPrimary,
+                        )
+                        if (state.userEmail.isNotBlank()) {
+                            Text(
+                                text = state.userEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textSecondary,
+                            )
+                        }
+                        Text(
+                            text = state.syncStatus,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.syncStatus.startsWith("Sync error") || state.syncStatus.startsWith("Sync failed")) {
+                                CasheroTheme.colors.red
+                            } else {
+                                CasheroTheme.colors.teal
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = !state.isSyncing,
+                        modifier = Modifier.weight(1f).testTag("sync_now_btn"),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        if (state.isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(if (state.isSyncing) "Syncing…" else "Sync Now")
+                    }
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.weight(1f).testTag("sign_out_btn"),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sign Out")
+                    }
+                }
+            }
+        }
+
         // Currency & Profile
         item {
             CasheroCard {
-                SectionLabel("Account & Currency")
+                SectionLabel("Currency & Mode")
                 Spacer(Modifier.height(10.dp))
                 ExposedDropdownMenuBox(currencyMenuOpen, { currencyMenuOpen = !currencyMenuOpen }) {
                     OutlinedTextField(
@@ -130,6 +220,10 @@ fun SettingsScreen(
                     Switch(checked = s.theme == "dark", onCheckedChange = { onToggleTheme() })
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hide balances (privacy mode)", style = MaterialTheme.typography.bodyLarge)
+                    Switch(checked = s.hideBalances, onCheckedChange = onSetHideBalances)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("High contrast mode", style = MaterialTheme.typography.bodyLarge)
                     Switch(checked = s.highContrast, onCheckedChange = onSetHighContrast)
                 }
@@ -144,7 +238,7 @@ fun SettingsScreen(
             }
         }
 
-        // Security (PIN)
+        // Security (PIN + Biometric + Auto-lock)
         item {
             CasheroCard {
                 SectionLabel("Security")
@@ -157,6 +251,23 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 if (s.pinEnabled) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Fingerprint / Face unlock", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = s.biometricEnabled, onCheckedChange = onSetBiometricEnabled)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Auto-lock after leaving app", style = MaterialTheme.typography.labelMedium, color = CasheroTheme.colors.textMuted)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "Now", 60 to "1m", 300 to "5m", -1 to "Off").forEach { (sec, label) ->
+                            FilterChip(
+                                selected = s.autoLockTimeoutSeconds == sec,
+                                onClick = { onSetAutoLockTimeout(sec) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = onDisablePin, shape = RoundedCornerShape(10.dp)) {
                         Text("Disable PIN")
                     }
@@ -164,6 +275,64 @@ fun SettingsScreen(
                     Button(onClick = { showPinSetupDialog = true }, shape = RoundedCornerShape(10.dp)) {
                         Text("Enable 4-Digit PIN")
                     }
+                }
+            }
+        }
+
+        // Custom Invoice Business Details
+        item {
+            var bizName by remember(s.businessName) { mutableStateOf(s.businessName) }
+            var bizEmail by remember(s.businessEmail) { mutableStateOf(s.businessEmail) }
+            var bizAddress by remember(s.businessAddress) { mutableStateOf(s.businessAddress) }
+            var payDetails by remember(s.paymentDetails) { mutableStateOf(s.paymentDetails) }
+            CasheroCard {
+                SectionLabel("PDF Invoice Business Details")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Printed on exported freelancer PDF invoices.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CasheroTheme.colors.textMuted,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = bizName,
+                    onValueChange = { bizName = it },
+                    label = { Text("Business / Your Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = bizEmail,
+                    onValueChange = { bizEmail = it },
+                    label = { Text("Contact Email") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = bizAddress,
+                    onValueChange = { bizAddress = it },
+                    label = { Text("Address / Location") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = payDetails,
+                    onValueChange = { payDetails = it },
+                    label = { Text("Payment Details (Bank / IBAN / PayPal)") },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { onSaveBusinessDetails(bizName, bizEmail, bizAddress, payDetails) },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save Invoice Details")
                 }
             }
         }
@@ -204,48 +373,63 @@ fun SettingsScreen(
             }
         }
 
-        item { Spacer(Modifier.height(64.dp)) }
+        item { Spacer(Modifier.height(104.dp)) }
     }
 
     if (showPinSetupDialog) {
         var pin by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf("") }
+        var step by remember { mutableStateOf(0) } // 0 = enter, 1 = confirm
         var error by remember { mutableStateOf<String?>(null) }
+        val activeValue = if (step == 0) pin else confirm
         AlertDialog(
             onDismissRequest = { showPinSetupDialog = false },
-            title = { Text("Set 4-Digit PIN") },
+            title = { Text(if (step == 0) "Set 4-Digit PIN" else "Confirm 4-Digit PIN") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pin = it },
-                        label = { Text("New PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = confirm,
-                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) confirm = it },
-                        label = { Text("Confirm PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "• ".repeat(activeValue.length) + "○ ".repeat((4 - activeValue.length).coerceAtLeast(0)),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = CasheroTheme.colors.accent,
                     )
                     error?.let { Text(it, color = CasheroTheme.colors.red, style = MaterialTheme.typography.bodySmall) }
+                    SecureNumericKeypad(
+                        onDigit = { d ->
+                            error = null
+                            if (step == 0 && pin.length < 4) {
+                                pin += d
+                                if (pin.length == 4) step = 1
+                            } else if (step == 1 && confirm.length < 4) {
+                                confirm += d
+                            }
+                        },
+                        onBackspace = {
+                            if (step == 0 && pin.isNotEmpty()) pin = pin.dropLast(1)
+                            else if (step == 1 && confirm.isNotEmpty()) confirm = confirm.dropLast(1)
+                            else if (step == 1) step = 0
+                        },
+                    )
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    when {
-                        pin.length != 4 -> error = "PIN must be 4 digits."
-                        pin != confirm -> error = "PINs do not match."
-                        else -> {
+                Button(
+                    enabled = step == 1 && confirm.length == 4,
+                    onClick = {
+                        if (pin != confirm) {
+                            error = "PINs did not match. Try again."
+                            pin = ""
+                            confirm = ""
+                            step = 0
+                        } else {
                             onSetupPin(pin)
                             showPinSetupDialog = false
                         }
                     }
-                }) { Text("Save PIN") }
+                ) { Text("Save PIN") }
             },
             dismissButton = { TextButton(onClick = { showPinSetupDialog = false }) { Text("Cancel") } }
         )

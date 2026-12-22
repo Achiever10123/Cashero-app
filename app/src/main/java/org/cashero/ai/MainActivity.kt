@@ -1,34 +1,135 @@
 package org.cashero.ai
 
+import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.cashero.ai.data.CloudSyncRepository
+import org.cashero.ai.data.GeminiAiService
+import org.cashero.ai.data.configureAppCheck
+import org.cashero.ai.domain.UserSettings
 import org.cashero.ai.ui.CasheroViewModel
 import org.cashero.ai.ui.MainAppScaffold
+import org.cashero.ai.ui.screens.AuthScreen
 import org.cashero.ai.ui.theme.CasheroTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
-    private val viewModel: CasheroViewModel by viewModels {
-        val app = application as CasheroApplication
-        CasheroViewModel.Factory(app.repository, app.preferences)
-    }
+    private var wasPaused = false
+    private var pausedAtMillis = 0L
+    private var activeViewModel: CasheroViewModel? = null
+    private val launchActionFlow = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Configure App Check with launch intent before any UI, ViewModel, or Firebase operations.
+        configureAppCheck(this, intent)
+        captureLaunchAction(intent)
+
         enableEdgeToEdge()
+        val app = application as CasheroApplication
+        val cloudSync = CloudSyncRepository(app.applicationContext)
+        val geminiAi = GeminiAiService()
+
         setContent {
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val settings by app.preferences.settings.collectAsStateWithLifecycle(
+                initialValue = UserSettings()
+            )
+            val launchAction by launchActionFlow.collectAsStateWithLifecycle()
+            var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+
+            DisposableEffect(Unit) {
+                val listener = FirebaseAuth.AuthStateListener { auth ->
+                    currentUser = auth.currentUser
+                }
+                Firebase.auth.addAuthStateListener(listener)
+                onDispose { Firebase.auth.removeAuthStateListener(listener) }
+            }
+
             CasheroTheme(
-                darkTheme = state.settings.theme == "dark",
-                highContrast = state.settings.highContrast,
-                textScale = state.settings.textScale,
+                darkTheme = settings.theme == "dark",
+                highContrast = settings.highContrast,
+                textScale = settings.textScale,
             ) {
-                MainAppScaffold(state = state, viewModel = viewModel)
+                val user = currentUser
+                if (user == null) {
+                    activeViewModel = null
+                    AuthScreen()
+                } else {
+                    val uid = user.uid
+                    key(uid) {
+                        val vm: CasheroViewModel = viewModel(
+                            key = uid,
+                            factory = CasheroViewModel.Factory(
+                                repository = app.repository,
+                                preferences = app.preferences,
+                                appContext = app.applicationContext,
+                                userId = uid,
+                                userDisplayName = user.displayName,
+                                userEmail = user.email,
+                                cloudSync = cloudSync,
+                                geminiAi = geminiAi,
+                            )
+                        )
+                        activeViewModel = vm
+                        val state by vm.uiState.collectAsStateWithLifecycle()
+                        MainAppScaffold(
+                            state = state,
+                            viewModel = vm,
+                            launchAction = launchAction,
+                            onLaunchActionHandled = { launchActionFlow.value = null },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureLaunchAction(intent)
+    }
+
+    private fun captureLaunchAction(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action.startsWith("org.cashero.ai.ACTION_")) {
+            launchActionFlow.value = action
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (!isChangingConfigurations) {
+            wasPaused = true
+            pausedAtMillis = System.currentTimeMillis()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (wasPaused && !isChangingConfigurations) {
+            wasPaused = false
+            val vm = activeViewModel
+            if (vm != null) {
+                val elapsedMs = System.currentTimeMillis() - pausedAtMillis
+                vm.onAppResumedAfter(elapsedMs)
+                vm.refreshDailyQuote()
             }
         }
     }
