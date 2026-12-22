@@ -1,0 +1,298 @@
+package org.cashero.ai.domain
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Laptop
+import androidx.compose.material.icons.rounded.LocalHospital
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.serialization.Serializable
+import org.cashero.ai.ui.theme.CatEducation
+import org.cashero.ai.ui.theme.CatEntertainment
+import org.cashero.ai.ui.theme.CatFood
+import org.cashero.ai.ui.theme.CatHealth
+import org.cashero.ai.ui.theme.CatHousing
+import org.cashero.ai.ui.theme.CatOther
+import org.cashero.ai.ui.theme.CatShopping
+import org.cashero.ai.ui.theme.CatSoftware
+import org.cashero.ai.ui.theme.CatTransport
+
+@Serializable
+enum class SupportedCurrency(
+    val code: String,
+    val symbol: String,
+    val displayName: String,
+    val flag: String,
+    val fractionDigits: Int = 2,
+    val region: String,
+) {
+    USD("USD", "$", "US Dollar", "🇺🇸", 2, "United States"),
+    EUR("EUR", "€", "Euro", "🇪🇺", 2, "Eurozone"),
+    GBP("GBP", "£", "British Pound", "🇬🇧", 2, "United Kingdom"),
+    INR("INR", "₹", "Indian Rupee", "🇮🇳", 2, "India"),
+    JPY("JPY", "¥", "Japanese Yen", "🇯🇵", 0, "Japan"),
+    CAD("CAD", "C$", "Canadian Dollar", "🇨🇦", 2, "Canada"),
+    AUD("AUD", "A$", "Australian Dollar", "🇦🇺", 2, "Australia"),
+    CHF("CHF", "CHF", "Swiss Franc", "🇨🇭", 2, "Switzerland"),
+    CNY("CNY", "¥", "Chinese Yuan", "🇨🇳", 2, "China"),
+    AED("AED", "د.إ", "UAE Dirham", "🇦🇪", 2, "United Arab Emirates"),
+    NGN("NGN", "₦", "Nigerian Naira", "🇳🇬", 2, "Nigeria");
+
+    companion object {
+        fun fromCode(code: String?): SupportedCurrency =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: USD
+    }
+}
+
+enum class ExpenseCategory(
+    val label: String,
+    val color: Color,
+    val icon: ImageVector,
+    val isDiscretionary: Boolean = false,
+    val isEssential: Boolean = false,
+) {
+    FOOD("Food & Dining", CatFood, Icons.Rounded.Restaurant, isEssential = true),
+    TRANSPORT("Transport", CatTransport, Icons.Rounded.DirectionsCar, isEssential = true),
+    SOFTWARE("Software & Tools", CatSoftware, Icons.Rounded.Laptop, isDiscretionary = true),
+    ENTERTAINMENT("Entertainment", CatEntertainment, Icons.Rounded.SportsEsports, isDiscretionary = true),
+    HEALTH("Health", CatHealth, Icons.Rounded.LocalHospital, isEssential = true),
+    HOUSING("Housing", CatHousing, Icons.Rounded.Home, isEssential = true),
+    SHOPPING("Shopping", CatShopping, Icons.Rounded.ShoppingBag, isDiscretionary = true),
+    EDUCATION("Education", CatEducation, Icons.Rounded.Book),
+    OTHER("Other", CatOther, Icons.Rounded.Inventory2);
+
+    companion object {
+        val allLabels: List<String> = entries.map { it.label }
+        fun fromLabel(label: String?): ExpenseCategory =
+            entries.firstOrNull { it.label.equals(label?.trim(), ignoreCase = true) } ?: OTHER
+    }
+}
+
+@Serializable
+data class Expense(
+    val id: String,
+    val amountMinor: Long,
+    val currency: String = "USD",
+    val category: String,
+    val date: String, // YYYY-MM-DD
+    val note: String = "",
+    val tags: List<String> = emptyList(),
+    val recurringId: String? = null,
+    val incomeStreamId: String? = null,
+    val projectId: String? = null,
+    val excludedFromSpending: Boolean = false,
+    val demo: Boolean = false,
+)
+
+@Serializable
+data class Payout(
+    val id: String,
+    val year: Int,
+    val month: Int, // 0..11 (matching JS Date.getMonth() / Cashero schema)
+    val amountMinor: Long,
+    val currency: String = "USD",
+    val note: String = "",
+    val demo: Boolean = false,
+)
+
+@Serializable
+data class SavingsGoal(
+    val id: String,
+    val name: String,
+    val targetMinor: Long,
+    val savedMinor: Long = 0,
+    val deadline: String = "",
+    val incomeStreamId: String? = null,
+)
+
+@Serializable
+data class RecurringRule(
+    val id: String,
+    val name: String,
+    val amountMinor: Long,
+    val currency: String = "USD",
+    val category: String,
+    val frequency: String = "monthly", // monthly, weekly, yearly
+    val dayOfMonth: Int = 1,
+    val lastLoggedMonthKey: String? = null,
+)
+
+@Serializable
+data class Client(
+    val id: String,
+    val name: String,
+    val email: String = "",
+    val defaultCurrency: String = "USD",
+)
+
+@Serializable
+data class IncomeStream(
+    val id: String,
+    val name: String,
+    val type: String = "Contract", // Contract, Retainer, Product, Salary, Other
+)
+
+@Serializable
+data class Project(
+    val id: String,
+    val name: String,
+    val clientId: String? = null,
+    val archived: Boolean = false,
+)
+
+@Serializable
+data class InvoiceLineItem(
+    val description: String,
+    val amountMinor: Long,
+)
+
+@Serializable
+data class Invoice(
+    val id: String,
+    val clientId: String,
+    val projectId: String? = null,
+    val incomeStreamId: String? = null,
+    val issuedDate: String,
+    val dueDate: String,
+    val currency: String = "USD",
+    val baseExchangeRate: Double = 1.0,
+    val status: String = "sent", // draft, sent, cancelled
+    val lineItems: List<InvoiceLineItem> = emptyList(),
+    val discountMinor: Long = 0,
+    val taxRate: Double = 0.0,
+    val payments: List<IncomeRecord> = emptyList(),
+)
+
+@Serializable
+data class IncomeRecord(
+    val id: String,
+    val description: String = "",
+    val amountMinor: Long,
+    val currency: String,
+    val date: String,
+    val exchangeRate: Double = 1.0,
+    val baseAmountMinor: Long,
+    val baseCurrency: String,
+    val projectId: String? = null,
+    val incomeStreamId: String? = null,
+    val invoiceId: String? = null,
+    val clientId: String? = null,
+)
+
+@Serializable
+data class FundTransaction(
+    val id: String,
+    val type: String, // "contribution" or "withdrawal"
+    val amountMinor: Long,
+    val date: String,
+    val note: String = "",
+)
+
+@Serializable
+data class PendingAssistantAction(
+    val type: String, // expense, income, budget, goal, goal-contribution
+    val amountMinor: Long = 0,
+    val description: String = "",
+    val category: String = "Other",
+    val date: String = "",
+    val goalName: String = "",
+)
+
+@Serializable
+data class AssistantMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val pendingAction: PendingAssistantAction? = null,
+    val actionApplied: Boolean = false,
+    val actionDismissed: Boolean = false,
+)
+
+@Serializable
+data class AppNotification(
+    val id: String,
+    val type: String, // "suspicious", "recurring", "goal", "info"
+    val message: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val read: Boolean = false,
+)
+
+@Serializable
+data class DailyQuote(
+    val quote: String,
+    val author: String,
+    val date: String,
+)
+
+@Serializable
+data class CasheroBackup(
+    val version: Int = 2,
+    val currency: String = "USD",
+    val profile: String = "personal",
+    val monthlyBudgetMinor: Long? = null,
+    val expenses: List<Expense> = emptyList(),
+    val payouts: List<Payout> = emptyList(),
+    val goals: List<SavingsGoal> = emptyList(),
+    val recurring: List<RecurringRule> = emptyList(),
+    val clients: List<Client> = emptyList(),
+    val invoices: List<Invoice> = emptyList(),
+    val incomeStreams: List<IncomeStream> = emptyList(),
+    val incomeRecords: List<IncomeRecord> = emptyList(),
+    val projects: List<Project> = emptyList(),
+    val fundTransactions: List<FundTransaction> = emptyList(),
+    val taxReserveRate: Double = 0.0,
+    val taxPaidMinor: Long = 0L,
+    val includeExpectedTaxIncome: Boolean = false,
+    val emergencyFundMonthlyTargetMinor: Long = 0L,
+)
+
+data class UserSettings(
+    val theme: String = "light", // light, dark
+    val highContrast: Boolean = false,
+    val textScale: Float = 1.0f,
+    val currency: String = "USD",
+    val profile: String = "personal", // personal, freelancer
+    val monthlyBudgetMinor: Long? = null,
+    val onboardingComplete: Boolean = false,
+    val demoMode: Boolean = false,
+    val pinEnabled: Boolean = false,
+    val pinHash: String = "",
+    val pinSalt: String = "",
+    val recoveryPhraseHash: String = "",
+    val taxReserveRate: Double = 0.0,
+    val taxPaidMinor: Long = 0L,
+    val includeExpectedTaxIncome: Boolean = false,
+    val emergencyFundMonthlyTargetMinor: Long = 0L,
+)
+
+data class WorkspaceData(
+    val expenses: List<Expense> = emptyList(),
+    val payouts: List<Payout> = emptyList(),
+    val goals: List<SavingsGoal> = emptyList(),
+    val recurring: List<RecurringRule> = emptyList(),
+    val clients: List<Client> = emptyList(),
+    val invoices: List<Invoice> = emptyList(),
+    val incomeStreams: List<IncomeStream> = emptyList(),
+    val incomeRecords: List<IncomeRecord> = emptyList(),
+    val projects: List<Project> = emptyList(),
+    val fundTransactions: List<FundTransaction> = emptyList(),
+    val assistantMessages: List<AssistantMessage> = emptyList(),
+    val notifications: List<AppNotification> = emptyList(),
+)
+
+data class HistoryFilters(
+    val query: String = "",
+    val category: String = "",
+    val tags: String = "",
+    val startDate: String = "",
+    val endDate: String = "",
+    val minAmount: String = "",
+    val maxAmount: String = "",
+)

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cashero AI</string>
+    <string name="app_tagline">Freelancer OS</string>
+    <string name="demo_banner_text">Demo mode — sample data only; your real records are unchanged.</string>
+    <string name="exit_demo">Exit demo</string>
+    <string name="quick_add">Quick Add</string>
+    <string name="pin_title">Cashero Secure</string>
+    <string name="pin_subtitle">Enter your 4-digit PIN</string>
+    <string name="recovery_title">Recovery Phrase</string>
+    <string name="recovery_subtitle">Save this safely. You cannot recover your PIN without it.</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_delete">Delete</string>
+    <string name="cd_edit">Edit</string>
+    <string name="cd_theme_toggle">Toggle light or dark theme</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_quick_add">Quick add expense</string>
+    <string name="cd_app_logo">Cashero AI logo</string>
+</resources>

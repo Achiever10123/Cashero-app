@@ -1,0 +1,289 @@
+package org.cashero.ai.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import org.cashero.ai.domain.AssistantMessage
+import org.cashero.ai.domain.IntelligenceEngine
+import org.cashero.ai.ui.CasheroUiState
+import org.cashero.ai.ui.components.CasheroCard
+import org.cashero.ai.ui.components.SectionLabel
+import org.cashero.ai.ui.theme.CasheroTheme
+
+@Composable
+fun IntelligenceScreen(
+    state: CasheroUiState,
+    onSendMessage: (String) -> Unit,
+    onApplyAction: (AssistantMessage) -> Unit,
+    onDismissAction: (AssistantMessage) -> Unit,
+    onRunAnalysis: () -> Unit,
+    onRunCheckin: () -> Unit,
+    onClearChat: () -> Unit,
+) {
+    var input by remember { mutableStateOf("") }
+    val recommendations = remember(state.workspace, state.settings) {
+        IntelligenceEngine.buildContextualRecommendations(state.workspace, state.settings)
+    }
+
+    val quickPrompts = listOf(
+        "Which category is consuming most of my income?" to "Top spending",
+        "How much did I spend in the last 30 days?" to "30-day total",
+        "What is my financial health score?" to "Health score",
+        "Add expense 25 for lunch today" to "Add expense",
+        "Set monthly budget to 1500" to "Set budget",
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Contextual recommendations
+            if (recommendations.isNotEmpty()) {
+                item {
+                    CasheroCard(
+                        containerColor = CasheroTheme.colors.yellow.copy(alpha = 0.08f),
+                        contentPadding = PaddingValues(14.dp),
+                    ) {
+                        SectionLabel("Heads Up")
+                        Spacer(Modifier.height(8.dp))
+                        recommendations.forEach { rec ->
+                            Row(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Lightbulb,
+                                    contentDescription = null,
+                                    tint = CasheroTheme.colors.yellow,
+                                    modifier = Modifier.size(16.dp).padding(top = 2.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(rec.title, style = MaterialTheme.typography.titleSmall, color = CasheroTheme.colors.textPrimary)
+                                    Text(rec.detail, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Local Financial Analysis & Weekly Check-In Card
+            item {
+                CasheroCard(contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = CasheroTheme.colors.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("On-Device Breakdown", style = MaterialTheme.typography.titleSmall)
+                        }
+                        if (state.workspace.assistantMessages.isNotEmpty()) {
+                            IconButton(onClick = onClearChat) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear history", tint = CasheroTheme.colors.textMuted)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onRunAnalysis, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                            Text("Analyze Now")
+                        }
+                        OutlinedButton(onClick = onRunCheckin, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                            Text("Weekly Check-In")
+                        }
+                    }
+                    state.lastAnalysis?.let {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(shape = RoundedCornerShape(10.dp), color = CasheroTheme.colors.cardAlt) {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textPrimary,
+                                modifier = Modifier.fillMaxWidth().padding(12.dp)
+                            )
+                        }
+                    }
+                    state.lastCheckin?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(shape = RoundedCornerShape(10.dp), color = CasheroTheme.colors.teal.copy(alpha = 0.1f)) {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textPrimary,
+                                modifier = Modifier.fillMaxWidth().padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Suggested Prompts
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(quickPrompts) { (prompt, label) ->
+                        SuggestionChip(
+                            onClick = { onSendMessage(prompt) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
+            // Chat Thread
+            if (state.workspace.assistantMessages.isEmpty()) {
+                item {
+                    CasheroCard {
+                        Text(
+                            "Ask Cashero Intelligence",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CasheroTheme.colors.textPrimary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Everything runs privately on your device using your saved transactions. Ask about spending, affordability, or give a command like \"Add expense 18 for coffee today\". Record changes always wait for your approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CasheroTheme.colors.textSecondary
+                        )
+                    }
+                }
+            } else {
+                items(state.workspace.assistantMessages, key = { it.id }) { msg ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (msg.isUser) CasheroTheme.colors.accent else CasheroTheme.colors.card,
+                            border = if (msg.isUser) null else BorderStroke(1.dp, CasheroTheme.colors.border),
+                            modifier = Modifier.fillMaxWidth(0.88f)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (msg.isUser) MaterialTheme.colorScheme.onPrimary else CasheroTheme.colors.textPrimary,
+                                )
+                                if (msg.pendingAction != null) {
+                                    Spacer(Modifier.height(10.dp))
+                                    when {
+                                        msg.actionApplied -> Text(
+                                            "✓ Applied to your records",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = CasheroTheme.colors.green,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        msg.actionDismissed -> Text(
+                                            "Dismissed",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = CasheroTheme.colors.textMuted
+                                        )
+                                        else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { onApplyAction(msg) },
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Approve")
+                                            }
+                                            TextButton(onClick = { onDismissAction(msg) }) {
+                                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Dismiss")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Composer Bar
+        Surface(
+            color = CasheroTheme.colors.card,
+            border = BorderStroke(1.dp, CasheroTheme.colors.border),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text("Ask or type a command…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("intelligence_input"),
+                )
+                IconButton(
+                    onClick = {
+                        if (input.isNotBlank()) {
+                            onSendMessage(input)
+                            input = ""
+                        }
+                    },
+                    modifier = Modifier.testTag("intelligence_send_btn")
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send message",
+                        tint = CasheroTheme.colors.accent
+                    )
+                }
+            }
+        }
+    }
+}
