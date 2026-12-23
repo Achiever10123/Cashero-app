@@ -70,7 +70,7 @@ fun PinLockScreen(
     onRecoverWithPhrase: (String) -> Boolean,
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val feedback = org.cashero.ai.ui.components.LocalFeedback.current
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var recoveryMode by remember { mutableStateOf(false) }
@@ -130,15 +130,17 @@ fun PinLockScreen(
 
     fun appendDigit(d: String) {
         if (pin.length >= 4) return
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        feedback.play(org.cashero.ai.data.FeedbackEffect.TAP)
         error = null
         val next = pin + d
         pin = next
         if (next.length == 4) {
             if (!onUnlock(next)) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                feedback.play(org.cashero.ai.data.FeedbackEffect.ERROR)
                 error = "Incorrect PIN. Try again."
                 pin = ""
+            } else {
+                feedback.play(org.cashero.ai.data.FeedbackEffect.SUCCESS)
             }
         }
     }
@@ -209,7 +211,7 @@ fun PinLockScreen(
                     onDigit = { appendDigit(it) },
                     onBackspace = {
                         if (pin.isNotEmpty()) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            feedback.play(org.cashero.ai.data.FeedbackEffect.TAP)
                             pin = pin.dropLast(1)
                             error = null
                         }

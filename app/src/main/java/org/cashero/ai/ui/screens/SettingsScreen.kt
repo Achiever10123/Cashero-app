@@ -13,7 +13,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +71,11 @@ fun SettingsScreen(
     onDisablePin: () -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit = {},
     onSetHideBalances: (Boolean) -> Unit = {},
+    onSetSoundEffects: (Boolean) -> Unit = {},
+    onSetHapticFeedback: (Boolean) -> Unit = {},
+    onTestSound: () -> Unit = {},
+    onTestHaptic: () -> Unit = {},
+    onTestChime: () -> Unit = {},
     onSetAutoLockTimeout: (Int) -> Unit = {},
     onSaveBusinessDetails: (name: String, email: String, address: String, payment: String) -> Unit = { _, _, _, _ -> },
     onExportBackupJson: () -> Unit,
@@ -233,6 +242,117 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1.0f to "100%", 1.15f to "115%", 1.3f to "130%").forEach { (scale, label) ->
                         FilterChip(selected = s.textScale == scale, onClick = { onSetTextScale(scale) }, label = { Text(label) })
+                    }
+                }
+            }
+        }
+
+        // Sound & Haptics
+        item {
+            CasheroCard {
+                SectionLabel("Sound & Haptics")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Synthesized oscillator tones (zero audio files) and subtle vibration cues for taps, saves, and milestones.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CasheroTheme.colors.textMuted,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            if (s.soundEffectsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = null,
+                            tint = if (s.soundEffectsEnabled) CasheroTheme.colors.accent else CasheroTheme.colors.textMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column {
+                            Text("UI audio effects", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Soft synthesized clicks and chimes",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textMuted,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = s.soundEffectsEnabled,
+                        onCheckedChange = onSetSoundEffects,
+                        modifier = Modifier.testTag("switch_sound_effects"),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Vibration,
+                            contentDescription = null,
+                            tint = if (s.hapticFeedbackEnabled) CasheroTheme.colors.accent else CasheroTheme.colors.textMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column {
+                            Text("Haptic feedback", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Tactile pulse on taps and confirmations",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textMuted,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = s.hapticFeedbackEnabled,
+                        onCheckedChange = onSetHapticFeedback,
+                        modifier = Modifier.testTag("switch_haptic_feedback"),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onTestSound,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("btn_test_sound"),
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sound", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onTestHaptic,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("btn_test_haptic"),
+                    ) {
+                        Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Haptic", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onTestChime,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("btn_test_chime"),
+                    ) {
+                        Text("Chime", maxLines = 1)
                     }
                 }
             }

@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.cashero.ai.data.CasheroRepository
 import org.cashero.ai.data.CloudSyncRepository
+import org.cashero.ai.data.FeedbackEffect
+import org.cashero.ai.data.FeedbackEngine
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.NotificationHelper
 import org.cashero.ai.data.PreferencesRepository
@@ -115,10 +117,18 @@ class CasheroViewModel(
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
 
+    val feedbackEngine: FeedbackEngine = FeedbackEngine(appContext)
+
     private val _undoDeleteEvents = MutableSharedFlow<Expense>(extraBufferCapacity = 4)
     val undoDeleteEvents = _undoDeleteEvents.asSharedFlow()
 
     init {
+        viewModelScope.launch {
+            preferences.settings.collect { s ->
+                feedbackEngine.soundEnabled = s.soundEffectsEnabled
+                feedbackEngine.hapticEnabled = s.hapticFeedbackEnabled
+            }
+        }
         refreshDailyQuote()
         startCloudSync()
     }
@@ -427,6 +437,7 @@ class CasheroViewModel(
         viewModelScope.launch {
             val next = if (uiState.value.settings.theme == "dark") "light" else "dark"
             preferences.updateTheme(next)
+            feedbackEngine.play(if (next == "dark") FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
         }
     }
 
@@ -538,11 +549,53 @@ class CasheroViewModel(
         viewModelScope.launch {
             val next = !uiState.value.settings.hideBalances
             preferences.updateHideBalances(next)
+            feedbackEngine.play(if (next) FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
         }
     }
 
     fun setHideBalances(hidden: Boolean) {
-        viewModelScope.launch { preferences.updateHideBalances(hidden) }
+        viewModelScope.launch {
+            preferences.updateHideBalances(hidden)
+            feedbackEngine.play(if (hidden) FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
+        }
+    }
+
+    fun setSoundEffects(enabled: Boolean) {
+        feedbackEngine.soundEnabled = enabled
+        viewModelScope.launch {
+            preferences.updateSoundEffects(enabled)
+            if (enabled) {
+                feedbackEngine.playSoundOnly(FeedbackEffect.TOGGLE_ON)
+            }
+            if (feedbackEngine.hapticEnabled) {
+                feedbackEngine.playHapticOnly(if (enabled) FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
+            }
+        }
+    }
+
+    fun setHapticFeedback(enabled: Boolean) {
+        feedbackEngine.hapticEnabled = enabled
+        viewModelScope.launch {
+            preferences.updateHapticFeedback(enabled)
+            if (enabled) {
+                feedbackEngine.playHapticOnly(FeedbackEffect.TOGGLE_ON)
+            }
+            if (feedbackEngine.soundEnabled) {
+                feedbackEngine.playSoundOnly(if (enabled) FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
+            }
+        }
+    }
+
+    fun previewSound() {
+        feedbackEngine.playSoundOnly(FeedbackEffect.TOGGLE_ON)
+    }
+
+    fun previewHaptic() {
+        feedbackEngine.playHapticOnly(FeedbackEffect.SUCCESS)
+    }
+
+    fun previewChime() {
+        feedbackEngine.play(FeedbackEffect.MILESTONE, forceSound = true, forceHaptic = feedbackEngine.hapticEnabled)
     }
 
     fun setAutoLockTimeout(seconds: Int) {
@@ -740,6 +793,7 @@ class CasheroViewModel(
             }
 
             evaluateBudgetAlertsAfterExpense(expense, prevExpenses, demo)
+            feedbackEngine.play(FeedbackEffect.SUCCESS)
             emitMessage("Added ${MoneyUtils.formatMinor(amountMinor, curr)} to ${expense.category}.")
         }
     }
@@ -874,6 +928,7 @@ class CasheroViewModel(
             val demo = isDemo()
             repository.saveExpense(updated, demo)
             mirrorToCloud(demo) { cloudSync.pushExpense(updated) }
+            feedbackEngine.play(FeedbackEffect.SUCCESS)
             emitMessage("Transaction updated.")
         }
     }
@@ -884,6 +939,7 @@ class CasheroViewModel(
             val updated = expense.copy(splitSettled = true)
             repository.saveExpense(updated, demo)
             mirrorToCloud(demo) { cloudSync.pushExpense(updated) }
+            feedbackEngine.play(FeedbackEffect.SUCCESS)
             emitMessage("Split marked as paid back.")
         }
     }
@@ -894,6 +950,7 @@ class CasheroViewModel(
             val removed = uiState.value.workspace.expenses.firstOrNull { it.id == id }
             repository.deleteExpense(id, demo)
             mirrorToCloud(demo) { cloudSync.deleteExpense(id) }
+            feedbackEngine.play(FeedbackEffect.DELETE)
             if (removed != null) {
                 _undoDeleteEvents.tryEmit(removed)
             } else {
@@ -907,6 +964,7 @@ class CasheroViewModel(
             val demo = isDemo()
             repository.saveExpense(expense, demo)
             mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
+            feedbackEngine.play(FeedbackEffect.SUCCESS)
             emitMessage("Transaction restored.")
         }
     }
@@ -986,7 +1044,9 @@ class CasheroViewModel(
             val updated = goal.copy(savedMinor = goal.savedMinor + addMinor)
             repository.saveGoal(updated, demo)
             mirrorToCloud(demo) { cloudSync.pushGoal(updated) }
+            var hitMilestone = false
             if (updated.savedMinor >= updated.targetMinor && goal.savedMinor < goal.targetMinor) {
+                hitMilestone = true
                 val msg = "Goal reached! You hit your target for “${goal.name}”."
                 repository.saveNotification(AppNotification(FinanceEngine.newId(), "goal", msg), demo)
                 if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyGoalsAndPayouts) {
@@ -997,6 +1057,7 @@ class CasheroViewModel(
                     )
                 }
             } else if (updated.targetMinor > 0L && updated.savedMinor >= updated.targetMinor / 2 && goal.savedMinor < goal.targetMinor / 2) {
+                hitMilestone = true
                 val msg = "Halfway there! You reached 50% of “${goal.name}”."
                 repository.saveNotification(AppNotification(FinanceEngine.newId(), "goal", msg), demo)
                 if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyGoalsAndPayouts) {
@@ -1007,6 +1068,7 @@ class CasheroViewModel(
                     )
                 }
             }
+            feedbackEngine.play(if (hitMilestone) FeedbackEffect.MILESTONE else FeedbackEffect.SUCCESS)
             emitMessage("Added ${MoneyUtils.formatMinor(addMinor, curr)} to ${goal.name}.")
         }
     }
@@ -1016,6 +1078,7 @@ class CasheroViewModel(
             val demo = isDemo()
             repository.deleteGoal(id, demo)
             mirrorToCloud(demo) { cloudSync.deleteGoal(id) }
+            feedbackEngine.play(FeedbackEffect.DELETE)
             emitMessage("Goal deleted.")
         }
     }
@@ -1024,6 +1087,7 @@ class CasheroViewModel(
     fun setDebtStrategy(strategy: DebtStrategy) {
         viewModelScope.launch {
             preferences.updateDebtStrategy(strategy.id)
+            feedbackEngine.play(FeedbackEffect.TAP)
         }
     }
 
@@ -1081,6 +1145,7 @@ class CasheroViewModel(
             )
             repository.saveDebt(debt, demo)
             mirrorToCloud(demo) { cloudSync.pushDebt(debt) }
+            feedbackEngine.play(FeedbackEffect.SUCCESS)
             emitMessage(if (id == null) "Debt \"${debt.name}\" added." else "Debt \"${debt.name}\" updated.")
         }
     }
@@ -1118,6 +1183,7 @@ class CasheroViewModel(
             }
 
             if (newBalance == 0L && debt.balanceMinor > 0L) {
+                feedbackEngine.play(FeedbackEffect.MILESTONE)
                 val msg = "Paid off! \"${debt.name}\" balance is now zero."
                 repository.saveNotification(AppNotification(FinanceEngine.newId(), "goal", msg), demo)
                 if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyGoalsAndPayouts) {
@@ -1130,6 +1196,8 @@ class CasheroViewModel(
                         targetAction = NotificationHelper.ACTION_DEBTS,
                     )
                 }
+            } else {
+                feedbackEngine.play(FeedbackEffect.SUCCESS)
             }
             emitMessage("Recorded ${MoneyUtils.formatMinor(actualPaid, curr)} toward ${debt.name}.")
         }
@@ -1140,6 +1208,7 @@ class CasheroViewModel(
             val demo = isDemo()
             repository.deleteDebt(id, demo)
             mirrorToCloud(demo) { cloudSync.deleteDebt(id) }
+            feedbackEngine.play(FeedbackEffect.DELETE)
             emitMessage("Debt deleted.")
         }
     }

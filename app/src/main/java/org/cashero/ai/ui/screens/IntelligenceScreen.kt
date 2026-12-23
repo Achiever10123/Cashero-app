@@ -83,7 +83,7 @@ fun IntelligenceScreen(
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
-    val haptic = LocalHapticFeedback.current
+    val feedback = org.cashero.ai.ui.components.LocalFeedback.current
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val recommendations = remember(state.workspace, state.settings) {
         IntelligenceEngine.buildContextualRecommendations(state.workspace, state.settings)
@@ -241,7 +241,7 @@ fun IntelligenceScreen(
                                     onClick = {},
                                     onLongClick = {
                                         clipboard.setText(AnnotatedString(msg.text))
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        feedback.play(org.cashero.ai.data.FeedbackEffect.TAP)
                                         onCopied("Copied message to clipboard")
                                     }
                                 )

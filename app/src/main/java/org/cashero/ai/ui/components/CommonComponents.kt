@@ -36,6 +36,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.cashero.ai.data.FeedbackController
+import org.cashero.ai.data.NoOpFeedbackController
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.MoneyUtils
@@ -43,6 +45,7 @@ import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
 val LocalPrivacyMode = compositionLocalOf { false }
+val LocalFeedback = compositionLocalOf<FeedbackController> { NoOpFeedbackController }
 
 @Composable
 fun CasheroCard(

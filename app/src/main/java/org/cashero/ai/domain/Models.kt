@@ -353,6 +353,8 @@ data class UserSettings(
     val paymentDetails: String = "",
     val debtStrategy: String = "snowball",
     val debtExtraPaymentMinor: Long = 0L,
+    val soundEffectsEnabled: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
 )
 
 data class WorkspaceData(

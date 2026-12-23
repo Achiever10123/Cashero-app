@@ -99,9 +99,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import org.cashero.ai.data.FeedbackEffect
 import org.cashero.ai.data.NotificationHelper
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.PdfExportUtils
+import org.cashero.ai.ui.components.LocalFeedback
 import org.cashero.ai.ui.components.LocalPrivacyMode
 import org.cashero.ai.ui.screens.BudgetAlertsScreen
 import org.cashero.ai.ui.screens.DashboardScreen
@@ -287,12 +289,14 @@ fun MainAppScaffold(
     }
 
     if (!state.isUnlocked) {
-        PinLockScreen(
-            biometricEnabled = state.settings.biometricEnabled,
-            onUnlock = { viewModel.unlockWithPin(it) },
-            onBiometricSuccess = { viewModel.unlockWithBiometric() },
-            onRecoverWithPhrase = { viewModel.recoverWithPhrase(it) }
-        )
+        CompositionLocalProvider(LocalFeedback provides viewModel.feedbackEngine) {
+            PinLockScreen(
+                biometricEnabled = state.settings.biometricEnabled,
+                onUnlock = { viewModel.unlockWithPin(it) },
+                onBiometricSuccess = { viewModel.unlockWithBiometric() },
+                onRecoverWithPhrase = { viewModel.recoverWithPhrase(it) }
+            )
+        }
         return
     }
 
@@ -318,7 +322,10 @@ fun MainAppScaffold(
         else -> "More"
     }
 
-    CompositionLocalProvider(LocalPrivacyMode provides state.settings.hideBalances) {
+    CompositionLocalProvider(
+        LocalPrivacyMode provides state.settings.hideBalances,
+        LocalFeedback provides viewModel.feedbackEngine,
+    ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 840.dp
 
@@ -332,7 +339,11 @@ fun MainAppScaffold(
                     NAV_TABS.forEachIndexed { idx, tab ->
                         NavigationRailItem(
                             selected = selectedTab == idx && activeSubDest == null,
-                            onClick = { selectedTab = idx; activeSubDest = null },
+                            onClick = {
+                                viewModel.feedbackEngine.play(FeedbackEffect.TAP)
+                                selectedTab = idx
+                                activeSubDest = null
+                            },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
                             label = { Text(tab.label) }
                         )
@@ -561,6 +572,11 @@ fun MainAppScaffold(
                                         onDisablePin = { viewModel.disablePin() },
                                         onSetBiometricEnabled = { viewModel.setBiometricEnabled(it) },
                                         onSetHideBalances = { viewModel.setHideBalances(it) },
+                                        onSetSoundEffects = { viewModel.setSoundEffects(it) },
+                                        onSetHapticFeedback = { viewModel.setHapticFeedback(it) },
+                                        onTestSound = { viewModel.previewSound() },
+                                        onTestHaptic = { viewModel.previewHaptic() },
+                                        onTestChime = { viewModel.previewChime() },
                                         onSetAutoLockTimeout = { viewModel.setAutoLockTimeout(it) },
                                         onSaveBusinessDetails = { n, e, a, p -> viewModel.updateBusinessDetails(n, e, a, p) },
                                         onExportBackupJson = { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") },
@@ -652,6 +668,7 @@ fun MainAppScaffold(
                         selectedIndex = selectedTab,
                         isSubScreen = activeSubDest != null,
                         onSelect = { idx ->
+                            viewModel.feedbackEngine.play(FeedbackEffect.TAP)
                             selectedTab = idx
                             activeSubDest = null
                         },
