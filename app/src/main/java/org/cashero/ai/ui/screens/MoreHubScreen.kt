@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -48,6 +49,7 @@ import org.cashero.ai.ui.theme.CasheroTheme
 
 enum class SubDestination(val title: String) {
     BUDGET_ALERTS("Budget Limits & Alerts"),
+    DEBT_PLANNER("Debt Payoff Planner"),
     FREELANCER("Freelancer Workspace"),
     GOALS("Savings Goals"),
     RECURRING("Recurring Expenses"),
@@ -72,11 +74,21 @@ fun MoreHubScreen(
     onOpen: (SubDestination) -> Unit,
 ) {
     val activeGoals = state.workspace.goals.size
+    val activeDebts = state.workspace.debts.count { it.balanceMinor > 0L }
     val activeRecurring = state.workspace.recurring.size
     val limitCount = state.settings.categoryBudgets.size + (if (state.settings.monthlyBudgetMinor != null) 1 else 0)
     val invoiceCount = state.workspace.invoices.size
 
     val planningItems = listOf(
+        HubItem(
+            destination = SubDestination.DEBT_PLANNER,
+            title = "Debt Payoff Planner",
+            subtitle = "Snowball & avalanche timelines with progress milestones",
+            icon = Icons.AutoMirrored.Rounded.TrendingDown,
+            color = CasheroTheme.colors.accent,
+            badge = if (activeDebts > 0) "$activeDebts active" else "New",
+            testTag = "more_debt_planner",
+        ),
         HubItem(
             destination = SubDestination.BUDGET_ALERTS,
             title = "Budget Limits & Alerts",

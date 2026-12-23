@@ -501,6 +501,42 @@ object FinanceEngine {
             )
         )
 
+        val debts = listOf(
+            DebtAccount(
+                id = "demo-debt-card",
+                name = "Rewards Credit Card",
+                category = "Credit Card",
+                originalBalanceMinor = scaledMinor(240000.0),
+                balanceMinor = scaledMinor(165000.0),
+                aprPercent = 21.9,
+                minimumPaymentMinor = scaledMinor(6500.0),
+                dueDayOfMonth = 18,
+                note = "Travel & software card"
+            ),
+            DebtAccount(
+                id = "demo-debt-medical",
+                name = "Dental Payment Plan",
+                category = "Medical",
+                originalBalanceMinor = scaledMinor(90000.0),
+                balanceMinor = scaledMinor(52000.0),
+                aprPercent = 0.0,
+                minimumPaymentMinor = scaledMinor(7500.0),
+                dueDayOfMonth = 5,
+                note = "0% promo installment"
+            ),
+            DebtAccount(
+                id = "demo-debt-auto",
+                name = "Compact Auto Loan",
+                category = "Auto Loan",
+                originalBalanceMinor = scaledMinor(1200000.0),
+                balanceMinor = scaledMinor(780000.0),
+                aprPercent = 6.8,
+                minimumPaymentMinor = scaledMinor(26000.0),
+                dueDayOfMonth = 24,
+                note = "36-month remaining term"
+            ),
+        )
+
         val clients = listOf(
             Client(
                 id = "demo-client-northstar",
@@ -547,6 +583,7 @@ object FinanceEngine {
             expenses = expenses,
             payouts = payouts,
             goals = goals,
+            debts = debts,
             clients = clients,
             projects = projects,
             incomeStreams = streams,

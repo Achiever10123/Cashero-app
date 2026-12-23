@@ -59,6 +59,8 @@ class PreferencesRepository(private val context: Context) {
         val BUSINESS_EMAIL = stringPreferencesKey("business_email")
         val BUSINESS_ADDRESS = stringPreferencesKey("business_address")
         val PAYMENT_DETAILS = stringPreferencesKey("payment_details")
+        val DEBT_STRATEGY = stringPreferencesKey("debt_strategy")
+        val DEBT_EXTRA_MINOR = longPreferencesKey("debt_extra_payment_minor")
     }
 
     val settings: Flow<UserSettings> = context.casheroDataStore.data.map { prefs ->
@@ -99,6 +101,8 @@ class PreferencesRepository(private val context: Context) {
             businessEmail = prefs[Keys.BUSINESS_EMAIL] ?: "",
             businessAddress = prefs[Keys.BUSINESS_ADDRESS] ?: "",
             paymentDetails = prefs[Keys.PAYMENT_DETAILS] ?: "",
+            debtStrategy = prefs[Keys.DEBT_STRATEGY] ?: "snowball",
+            debtExtraPaymentMinor = prefs[Keys.DEBT_EXTRA_MINOR] ?: 0L,
         )
     }
 
@@ -208,6 +212,18 @@ class PreferencesRepository(private val context: Context) {
     suspend fun updateEmergencyTarget(targetMinor: Long) {
         context.casheroDataStore.edit {
             it[Keys.EMERGENCY_TARGET_MINOR] = targetMinor.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun updateDebtStrategy(strategy: String) {
+        context.casheroDataStore.edit {
+            it[Keys.DEBT_STRATEGY] = if (strategy == "avalanche") "avalanche" else "snowball"
+        }
+    }
+
+    suspend fun updateDebtExtraPayment(extraMinor: Long) {
+        context.casheroDataStore.edit {
+            it[Keys.DEBT_EXTRA_MINOR] = extraMinor.coerceAtLeast(0L)
         }
     }
 

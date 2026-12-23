@@ -77,6 +77,7 @@ object RecordCollections {
     const val EXPENSES = "expenses"
     const val PAYOUTS = "payouts"
     const val GOALS = "goals"
+    const val DEBTS = "debts"
     const val RECURRING = "recurring"
     const val CLIENTS = "clients"
     const val INCOME_STREAMS = "income_streams"

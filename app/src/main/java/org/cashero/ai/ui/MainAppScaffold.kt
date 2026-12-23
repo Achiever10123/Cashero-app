@@ -105,6 +105,7 @@ import org.cashero.ai.domain.PdfExportUtils
 import org.cashero.ai.ui.components.LocalPrivacyMode
 import org.cashero.ai.ui.screens.BudgetAlertsScreen
 import org.cashero.ai.ui.screens.DashboardScreen
+import org.cashero.ai.ui.screens.DebtPlannerScreen
 import org.cashero.ai.ui.screens.EditExpenseSheet
 import org.cashero.ai.ui.screens.FreelancerScreen
 import org.cashero.ai.ui.screens.GoalsScreen
@@ -210,6 +211,9 @@ fun MainAppScaffold(
             }
             NotificationHelper.ACTION_GOALS -> {
                 activeSubDest = SubDestination.GOALS
+            }
+            NotificationHelper.ACTION_DEBTS -> {
+                activeSubDest = SubDestination.DEBT_PLANNER
             }
             NotificationHelper.ACTION_HISTORY -> {
                 activeSubDest = null
@@ -473,6 +477,18 @@ fun MainAppScaffold(
                                             viewModel.updateNotificationSettings(e, t, b, u, r, g, w, d)
                                         },
                                         onSendTestNotification = { viewModel.sendTestNotification() },
+                                    )
+                                    SubDestination.DEBT_PLANNER -> DebtPlannerScreen(
+                                        state = state,
+                                        onSetStrategy = { viewModel.setDebtStrategy(it) },
+                                        onSetExtraPayment = { viewModel.setDebtExtraPayment(it) },
+                                        onSaveDebt = { id, n, c, orig, cur, apr, minP, due, note ->
+                                            viewModel.saveDebt(id, n, c, orig, cur, apr, minP, due, note)
+                                        },
+                                        onLogPayment = { id, amt, logExp ->
+                                            viewModel.logDebtPayment(id, amt, logExp)
+                                        },
+                                        onDeleteDebt = { viewModel.deleteDebt(it) },
                                     )
                                     SubDestination.FREELANCER -> FreelancerScreen(
                                         state = state,

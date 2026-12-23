@@ -133,6 +133,48 @@ data class SavingsGoal(
 )
 
 @Serializable
+enum class DebtStrategy(
+    val id: String,
+    val label: String,
+    val summary: String,
+) {
+    SNOWBALL("snowball", "Snowball", "Smallest balance first for fast wins"),
+    AVALANCHE("avalanche", "Avalanche", "Highest APR first to cut interest");
+
+    companion object {
+        fun fromId(id: String?): DebtStrategy =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: SNOWBALL
+    }
+}
+
+@Serializable
+enum class DebtCategory(val label: String) {
+    CREDIT_CARD("Credit Card"),
+    PERSONAL_LOAN("Personal Loan"),
+    STUDENT_LOAN("Student Loan"),
+    AUTO_LOAN("Auto Loan"),
+    MEDICAL("Medical"),
+    OTHER("Other");
+
+    companion object {
+        val allLabels: List<String> = entries.map { it.label }
+    }
+}
+
+@Serializable
+data class DebtAccount(
+    val id: String,
+    val name: String,
+    val category: String = "Credit Card",
+    val originalBalanceMinor: Long,
+    val balanceMinor: Long,
+    val aprPercent: Double = 0.0,
+    val minimumPaymentMinor: Long,
+    val dueDayOfMonth: Int = 1,
+    val note: String = "",
+)
+
+@Serializable
 data class RecurringRule(
     val id: String,
     val name: String,
@@ -273,6 +315,7 @@ data class CasheroBackup(
     val includeExpectedTaxIncome: Boolean = false,
     val emergencyFundMonthlyTargetMinor: Long = 0L,
     val categoryBudgets: Map<String, Long> = emptyMap(),
+    val debts: List<DebtAccount> = emptyList(),
 )
 
 data class UserSettings(
@@ -308,12 +351,15 @@ data class UserSettings(
     val businessEmail: String = "",
     val businessAddress: String = "",
     val paymentDetails: String = "",
+    val debtStrategy: String = "snowball",
+    val debtExtraPaymentMinor: Long = 0L,
 )
 
 data class WorkspaceData(
     val expenses: List<Expense> = emptyList(),
     val payouts: List<Payout> = emptyList(),
     val goals: List<SavingsGoal> = emptyList(),
+    val debts: List<DebtAccount> = emptyList(),
     val recurring: List<RecurringRule> = emptyList(),
     val clients: List<Client> = emptyList(),
     val invoices: List<Invoice> = emptyList(),

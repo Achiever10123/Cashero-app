@@ -25,6 +25,7 @@ object NotificationHelper {
     const val ACTION_RECURRING = "org.cashero.ai.ACTION_RECURRING"
     const val ACTION_FREELANCER = "org.cashero.ai.ACTION_FREELANCER"
     const val ACTION_GOALS = "org.cashero.ai.ACTION_GOALS"
+    const val ACTION_DEBTS = "org.cashero.ai.ACTION_DEBTS"
     const val ACTION_HISTORY = "org.cashero.ai.ACTION_HISTORY"
     const val ACTION_QUICK_ADD = "org.cashero.ai.ACTION_QUICK_ADD"
     const val ACTION_INTEL = "org.cashero.ai.ACTION_INTEL"

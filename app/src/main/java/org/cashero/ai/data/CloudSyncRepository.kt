@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import org.cashero.ai.R
 import org.cashero.ai.domain.Client
+import org.cashero.ai.domain.DebtAccount
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.FundTransaction
 import org.cashero.ai.domain.IncomeRecord
@@ -53,6 +54,7 @@ data class RemoteSyncSnapshot(
     val expenses: List<Expense> = emptyList(),
     val payouts: List<Payout> = emptyList(),
     val goals: List<SavingsGoal> = emptyList(),
+    val debts: List<DebtAccount> = emptyList(),
     val recurring: List<RecurringRule> = emptyList(),
     val clients: List<Client> = emptyList(),
     val projects: List<Project> = emptyList(),
@@ -66,6 +68,7 @@ data class RemoteSyncSnapshot(
             expenses.isEmpty() &&
             payouts.isEmpty() &&
             goals.isEmpty() &&
+            debts.isEmpty() &&
             recurring.isEmpty() &&
             clients.isEmpty() &&
             projects.isEmpty() &&
@@ -104,6 +107,8 @@ class CloudSyncRepository(context: Context) {
             .map { snap -> snap.documents.mapNotNull { it.toPayout() } }
         val goalsFlow = col(userId, "goals").snapshots()
             .map { snap -> snap.documents.mapNotNull { it.toGoal() } }
+        val debtsFlow = col(userId, "debts").snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toDebt() } }
         val recurringFlow = col(userId, "recurring").snapshots()
             .map { snap -> snap.documents.mapNotNull { it.toRecurring() } }
         val clientsFlow = col(userId, "clients").snapshots()
@@ -127,12 +132,13 @@ class CloudSyncRepository(context: Context) {
         }
         return flow {
             emitAll(
-                combine(part1, part2, fundsFlow) { p1, p2, f ->
+                combine(part1, part2, fundsFlow, debtsFlow) { p1, p2, f, d ->
                     RemoteSyncSnapshot(
                         settings = p1.settings,
                         expenses = p1.expenses,
                         payouts = p1.payouts,
                         goals = p1.goals,
+                        debts = d,
                         recurring = p1.recurring,
                         clients = p2.clients,
                         projects = p2.projects,
@@ -289,6 +295,23 @@ class CloudSyncRepository(context: Context) {
 
     suspend fun deleteGoal(id: String): Result<Unit> = deleteDoc("goals", id)
 
+    suspend fun pushDebt(debt: DebtAccount): Result<Unit> = upsertDoc(
+        collection = "debts",
+        docId = debt.id,
+        fields = mapOf(
+            "name" to debt.name.take(120),
+            "category" to debt.category.take(60),
+            "originalBalanceMinor" to debt.originalBalanceMinor.coerceAtLeast(1L),
+            "balanceMinor" to debt.balanceMinor.coerceAtLeast(0L),
+            "aprPercent" to debt.aprPercent.coerceIn(0.0, 100.0),
+            "minimumPaymentMinor" to debt.minimumPaymentMinor.coerceAtLeast(1L),
+            "dueDayOfMonth" to debt.dueDayOfMonth.coerceIn(1, 31),
+            "note" to debt.note.take(300),
+        )
+    )
+
+    suspend fun deleteDebt(id: String): Result<Unit> = deleteDoc("debts", id)
+
     suspend fun pushRecurring(rule: RecurringRule): Result<Unit> = upsertDoc(
         collection = "recurring",
         docId = rule.id,
@@ -407,6 +430,7 @@ class CloudSyncRepository(context: Context) {
             workspace.expenses.filterNot { it.demo }.forEach { pushExpense(it).getOrThrow() }
             workspace.payouts.filterNot { it.demo }.forEach { pushPayout(it).getOrThrow() }
             workspace.goals.forEach { pushGoal(it).getOrThrow() }
+            workspace.debts.forEach { pushDebt(it).getOrThrow() }
             workspace.recurring.forEach { pushRecurring(it).getOrThrow() }
             workspace.clients.forEach { pushClient(it).getOrThrow() }
             workspace.projects.forEach { pushProject(it).getOrThrow() }
@@ -497,6 +521,24 @@ class CloudSyncRepository(context: Context) {
             savedMinor = getLong("savedMinor") ?: 0L,
             deadline = getString("deadline") ?: "",
             incomeStreamId = getString("incomeStreamId"),
+        )
+    }
+
+    private fun DocumentSnapshot.toDebt(): DebtAccount? {
+        val name = getString("name") ?: return null
+        val original = getLong("originalBalanceMinor") ?: return null
+        val balance = getLong("balanceMinor") ?: original
+        val minPay = getLong("minimumPaymentMinor") ?: return null
+        return DebtAccount(
+            id = id,
+            name = name,
+            category = getString("category") ?: "Credit Card",
+            originalBalanceMinor = original,
+            balanceMinor = balance,
+            aprPercent = (get("aprPercent") as? Number)?.toDouble() ?: 0.0,
+            minimumPaymentMinor = minPay,
+            dueDayOfMonth = getLong("dueDayOfMonth")?.toInt() ?: 1,
+            note = getString("note") ?: "",
         )
     }
 

@@ -250,6 +250,7 @@ object CsvAndBackupUtils {
             includeExpectedTaxIncome = settings.includeExpectedTaxIncome,
             emergencyFundMonthlyTargetMinor = settings.emergencyFundMonthlyTargetMinor,
             categoryBudgets = settings.categoryBudgets,
+            debts = workspace.debts,
         )
         return json.encodeToString(backup)
     }

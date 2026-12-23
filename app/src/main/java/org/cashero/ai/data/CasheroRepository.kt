@@ -8,6 +8,7 @@ import org.cashero.ai.domain.AppNotification
 import org.cashero.ai.domain.AssistantMessage
 import org.cashero.ai.domain.CasheroBackup
 import org.cashero.ai.domain.Client
+import org.cashero.ai.domain.DebtAccount
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.FundTransaction
 import org.cashero.ai.domain.IncomeRecord
@@ -35,6 +36,7 @@ class CasheroRepository(private val dao: WorkspaceDao) {
                     compareByDescending<Payout> { it.year }.thenByDescending { it.month }
                 ),
                 goals = decodeList(grouped[RecordCollections.GOALS]),
+                debts = decodeList(grouped[RecordCollections.DEBTS]),
                 recurring = decodeList(grouped[RecordCollections.RECURRING]),
                 clients = decodeList<Client>(grouped[RecordCollections.CLIENTS]).sortedBy { it.name },
                 invoices = decodeList<Invoice>(grouped[RecordCollections.INVOICES]).sortedByDescending { it.issuedDate },
@@ -87,6 +89,12 @@ class CasheroRepository(private val dao: WorkspaceDao) {
     suspend fun deleteGoal(id: String, isDemo: Boolean) =
         dao.deleteRecord(RecordCollections.GOALS, id, isDemo)
 
+    suspend fun saveDebt(debt: DebtAccount, isDemo: Boolean) =
+        upsert(RecordCollections.DEBTS, debt.id, debt, isDemo)
+
+    suspend fun deleteDebt(id: String, isDemo: Boolean) =
+        dao.deleteRecord(RecordCollections.DEBTS, id, isDemo)
+
     suspend fun saveRecurring(rule: RecurringRule, isDemo: Boolean) =
         upsert(RecordCollections.RECURRING, rule.id, rule, isDemo)
 
@@ -138,6 +146,7 @@ class CasheroRepository(private val dao: WorkspaceDao) {
             data.expenses.forEach { add(WorkspaceRecordEntity(RecordCollections.EXPENSES, it.id, isDemo, json.encodeToString(it))) }
             data.payouts.forEach { add(WorkspaceRecordEntity(RecordCollections.PAYOUTS, it.id, isDemo, json.encodeToString(it))) }
             data.goals.forEach { add(WorkspaceRecordEntity(RecordCollections.GOALS, it.id, isDemo, json.encodeToString(it))) }
+            data.debts.forEach { add(WorkspaceRecordEntity(RecordCollections.DEBTS, it.id, isDemo, json.encodeToString(it))) }
             data.recurring.forEach { add(WorkspaceRecordEntity(RecordCollections.RECURRING, it.id, isDemo, json.encodeToString(it))) }
             data.clients.forEach { add(WorkspaceRecordEntity(RecordCollections.CLIENTS, it.id, isDemo, json.encodeToString(it))) }
             data.invoices.forEach { add(WorkspaceRecordEntity(RecordCollections.INVOICES, it.id, isDemo, json.encodeToString(it))) }
@@ -155,6 +164,7 @@ class CasheroRepository(private val dao: WorkspaceDao) {
                 expenses = backup.expenses,
                 payouts = backup.payouts,
                 goals = backup.goals,
+                debts = backup.debts,
                 recurring = backup.recurring,
                 clients = backup.clients,
                 invoices = backup.invoices,
@@ -175,6 +185,7 @@ class CasheroRepository(private val dao: WorkspaceDao) {
             data.expenses.forEach { add(WorkspaceRecordEntity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
             data.payouts.forEach { add(WorkspaceRecordEntity(RecordCollections.PAYOUTS, it.id, false, json.encodeToString(it))) }
             data.goals.forEach { add(WorkspaceRecordEntity(RecordCollections.GOALS, it.id, false, json.encodeToString(it))) }
+            data.debts.forEach { add(WorkspaceRecordEntity(RecordCollections.DEBTS, it.id, false, json.encodeToString(it))) }
             data.recurring.forEach { add(WorkspaceRecordEntity(RecordCollections.RECURRING, it.id, false, json.encodeToString(it))) }
             data.clients.forEach { add(WorkspaceRecordEntity(RecordCollections.CLIENTS, it.id, false, json.encodeToString(it))) }
             data.invoices.forEach { add(WorkspaceRecordEntity(RecordCollections.INVOICES, it.id, false, json.encodeToString(it))) }
@@ -192,5 +203,6 @@ class CasheroRepository(private val dao: WorkspaceDao) {
         dao.getRecordsByCollection(RecordCollections.EXPENSES, isDemo).isNotEmpty() ||
             dao.getRecordsByCollection(RecordCollections.PAYOUTS, isDemo).isNotEmpty() ||
             dao.getRecordsByCollection(RecordCollections.GOALS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(RecordCollections.DEBTS, isDemo).isNotEmpty() ||
             dao.getRecordsByCollection(RecordCollections.INCOME_RECORDS, isDemo).isNotEmpty()
 }

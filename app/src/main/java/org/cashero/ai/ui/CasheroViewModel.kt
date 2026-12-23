@@ -33,6 +33,8 @@ import org.cashero.ai.domain.AssistantMessage
 import org.cashero.ai.domain.Client
 import org.cashero.ai.domain.CsvAndBackupUtils
 import org.cashero.ai.domain.DailyQuote
+import org.cashero.ai.domain.DebtAccount
+import org.cashero.ai.domain.DebtStrategy
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.FinanceEngine
@@ -142,6 +144,7 @@ class CasheroViewModel(
                             expenses = snapshot.expenses,
                             payouts = snapshot.payouts,
                             goals = snapshot.goals,
+                            debts = snapshot.debts,
                             recurring = snapshot.recurring,
                             clients = snapshot.clients,
                             invoices = snapshot.invoices,
@@ -1014,6 +1017,130 @@ class CasheroViewModel(
             repository.deleteGoal(id, demo)
             mirrorToCloud(demo) { cloudSync.deleteGoal(id) }
             emitMessage("Goal deleted.")
+        }
+    }
+
+    // Debt Payoff Planner
+    fun setDebtStrategy(strategy: DebtStrategy) {
+        viewModelScope.launch {
+            preferences.updateDebtStrategy(strategy.id)
+        }
+    }
+
+    fun setDebtExtraPayment(amountInput: String) {
+        val curr = currency()
+        val extraMinor = if (amountInput.isBlank()) {
+            0L
+        } else {
+            MoneyUtils.toMinorUnits(amountInput, curr)?.coerceAtLeast(0L) ?: 0L
+        }
+        viewModelScope.launch {
+            preferences.updateDebtExtraPayment(extraMinor)
+            emitMessage(
+                if (extraMinor == 0L) "Showing minimum payments only."
+                else "Extra payment set to ${MoneyUtils.formatMinor(extraMinor, curr)}/month."
+            )
+        }
+    }
+
+    fun saveDebt(
+        id: String?,
+        name: String,
+        category: String,
+        originalBalanceInput: String,
+        currentBalanceInput: String,
+        aprInput: String,
+        minPaymentInput: String,
+        dueDayInput: String,
+        note: String,
+    ) {
+        val curr = currency()
+        val currentMinor = MoneyUtils.toMinorUnits(currentBalanceInput, curr)
+        val minMinor = MoneyUtils.toMinorUnits(minPaymentInput, curr)
+        if (name.isBlank() || currentMinor == null || currentMinor < 0L || minMinor == null || minMinor <= 0L) {
+            emitMessage("Enter a valid name, balance, and minimum payment.")
+            return
+        }
+        val origMinor = (MoneyUtils.toMinorUnits(originalBalanceInput, curr) ?: currentMinor)
+            .coerceAtLeast(maxOf(currentMinor, 1L))
+        val apr = aprInput.trim().replace(",", ".").toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
+        val dueDay = dueDayInput.trim().toIntOrNull()?.coerceIn(1, 31) ?: 1
+
+        viewModelScope.launch {
+            val demo = isDemo()
+            val debt = DebtAccount(
+                id = id ?: FinanceEngine.newId(),
+                name = name.trim(),
+                category = category.trim().ifBlank { "Other" },
+                originalBalanceMinor = origMinor,
+                balanceMinor = currentMinor,
+                aprPercent = apr,
+                minimumPaymentMinor = minMinor,
+                dueDayOfMonth = dueDay,
+                note = note.trim(),
+            )
+            repository.saveDebt(debt, demo)
+            mirrorToCloud(demo) { cloudSync.pushDebt(debt) }
+            emitMessage(if (id == null) "Debt \"${debt.name}\" added." else "Debt \"${debt.name}\" updated.")
+        }
+    }
+
+    fun logDebtPayment(debtId: String, amountInput: String, recordExpense: Boolean) {
+        val curr = currency()
+        val payMinor = MoneyUtils.toMinorUnits(amountInput, curr)
+        if (payMinor == null || payMinor <= 0L) {
+            emitMessage("Enter a valid payment amount.")
+            return
+        }
+        val debt = uiState.value.workspace.debts.firstOrNull { it.id == debtId } ?: return
+        val actualPaid = minOf(payMinor, debt.balanceMinor).coerceAtLeast(1L)
+        viewModelScope.launch {
+            val demo = isDemo()
+            val newBalance = (debt.balanceMinor - actualPaid).coerceAtLeast(0L)
+            val updated = debt.copy(balanceMinor = newBalance)
+            repository.saveDebt(updated, demo)
+            mirrorToCloud(demo) { cloudSync.pushDebt(updated) }
+
+            if (recordExpense) {
+                val expense = Expense(
+                    id = FinanceEngine.newId(),
+                    amountMinor = actualPaid,
+                    currency = curr,
+                    category = "Other",
+                    date = LocalDate.now().toString(),
+                    note = "Debt payment: ${debt.name}",
+                    tags = listOf("debt"),
+                    wallet = "Bank",
+                    demo = demo,
+                )
+                repository.saveExpense(expense, demo)
+                mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
+            }
+
+            if (newBalance == 0L && debt.balanceMinor > 0L) {
+                val msg = "Paid off! \"${debt.name}\" balance is now zero."
+                repository.saveNotification(AppNotification(FinanceEngine.newId(), "goal", msg), demo)
+                if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyGoalsAndPayouts) {
+                    NotificationHelper.postNotification(
+                        appContext,
+                        NotificationHelper.CHANNEL_GOALS,
+                        ("debt_done_${debt.id}").hashCode(),
+                        "Debt Paid Off",
+                        msg,
+                        targetAction = NotificationHelper.ACTION_DEBTS,
+                    )
+                }
+            }
+            emitMessage("Recorded ${MoneyUtils.formatMinor(actualPaid, curr)} toward ${debt.name}.")
+        }
+    }
+
+    fun deleteDebt(id: String) {
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.deleteDebt(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteDebt(id) }
+            emitMessage("Debt deleted.")
         }
     }
 

@@ -96,6 +96,18 @@ service cloud.firestore {
              isValidOptStr(data, 'incomeStreamId', 128);
     }
 
+    function isValidDebt(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+             isValidOptStr(data, 'category', 60) &&
+             data.originalBalanceMinor is int && data.originalBalanceMinor > 0 &&
+             data.balanceMinor is int && data.balanceMinor >= 0 &&
+             (!('aprPercent' in data) || ((data.aprPercent is int || data.aprPercent is float) && data.aprPercent >= 0 && data.aprPercent <= 100)) &&
+             data.minimumPaymentMinor is int && data.minimumPaymentMinor > 0 &&
+             (!('dueDayOfMonth' in data) || (data.dueDayOfMonth is int && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 31)) &&
+             isValidOptStr(data, 'note', 300);
+    }
+
     function isValidRecurring(data, userId) {
       return data.userId is string && data.userId == userId &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
@@ -343,6 +355,22 @@ service cloud.firestore {
                          isValidTimestampsUpdate(incoming()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amountMinor', 'date', 'note', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(fundId);
+      }
+
+      match /debts/{debtId} {
+        allow get: if isOwner(userId) && isValidId(debtId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(debtId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'originalBalanceMinor', 'balanceMinor', 'minimumPaymentMinor', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'category', 'originalBalanceMinor', 'balanceMinor', 'aprPercent', 'minimumPaymentMinor', 'dueDayOfMonth', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidDebt(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(debtId) &&
+                         isValidDebt(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'originalBalanceMinor', 'balanceMinor', 'aprPercent', 'minimumPaymentMinor', 'dueDayOfMonth', 'note', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(debtId);
       }
     }
   }
