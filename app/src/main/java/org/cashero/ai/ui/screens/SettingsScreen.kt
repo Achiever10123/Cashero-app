@@ -17,8 +17,10 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
+import org.cashero.ai.BuildConfig
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -83,6 +85,11 @@ fun SettingsScreen(
     onExportCsv: () -> Unit,
     onSyncNow: () -> Unit = {},
     onSignOut: () -> Unit = {},
+    onRequestSignIn: () -> Unit = {},
+    isCheckingUpdates: Boolean = false,
+    updateStatusMessage: String? = null,
+    onSetAutoUpdateEnabled: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
 ) {
     val s = state.settings
     val curr = SupportedCurrency.fromCode(s.currency)
@@ -138,35 +145,45 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.isGuest) {
                     Button(
-                        onClick = onSyncNow,
-                        enabled = !state.isSyncing,
-                        modifier = Modifier.weight(1f).testTag("sync_now_btn"),
+                        onClick = onRequestSignIn,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_sign_in_btn"),
                         shape = RoundedCornerShape(10.dp),
                     ) {
-                        if (state.isSyncing) {
-                            CircularProgressIndicator(
+                        Text("Sign in with Google to Sync & Send Feedback")
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onSyncNow,
+                            enabled = !state.isSyncing,
+                            modifier = Modifier.weight(1f).testTag("sync_now_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            if (state.isSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(if (state.isSyncing) "Syncing..." else "Sync Now")
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.weight(1f).testTag("sign_out_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = null,
                                 modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
                             )
                             Spacer(Modifier.width(6.dp))
+                            Text("Sign Out")
                         }
-                        Text(if (state.isSyncing) "Syncing…" else "Sync Now")
-                    }
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        modifier = Modifier.weight(1f).testTag("sign_out_btn"),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.Logout,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sign Out")
                     }
                 }
             }
@@ -468,6 +485,77 @@ fun SettingsScreen(
                         OutlinedButton(onClick = onResetDemo, shape = RoundedCornerShape(10.dp)) { Text("Reset Sample") }
                     } else {
                         OutlinedButton(onClick = onEnterDemo, shape = RoundedCornerShape(10.dp)) { Text("Explore Demo Mode") }
+                    }
+                }
+            }
+        }
+
+        // App Updates (GitHub Releases)
+        item {
+            CasheroCard {
+                SectionLabel("App Updates")
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = if (s.autoUpdateEnabled) CasheroTheme.colors.accent else CasheroTheme.colors.textMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column {
+                            Text("Auto-check for updates", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Checks GitHub Releases (Cashero-app) on launch",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textMuted,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = s.autoUpdateEnabled,
+                        onCheckedChange = onSetAutoUpdateEnabled,
+                        modifier = Modifier.testTag("switch_auto_update"),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = buildString {
+                        append("Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+                        if (!updateStatusMessage.isNullOrBlank()) {
+                            append("  |  $updateStatusMessage")
+                        }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CasheroTheme.colors.textSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onCheckForUpdates,
+                    enabled = !isCheckingUpdates,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("btn_check_updates"),
+                ) {
+                    if (isCheckingUpdates) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = CasheroTheme.colors.accent,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Checking...")
+                    } else {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check for Updates")
                     }
                 }
             }

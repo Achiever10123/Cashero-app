@@ -14,6 +14,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email == 'behindthelens333@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -372,6 +378,47 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'originalBalanceMinor', 'balanceMinor', 'aprPercent', 'minimumPaymentMinor', 'dueDayOfMonth', 'note', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(debtId);
       }
+    }
+
+    match /feedback/{feedbackId} {
+      allow get: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(feedbackId) &&
+                       incoming().keys().hasAll(['userId', 'category', 'message', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'userEmail', 'userName', 'category', 'subject', 'message', 'screen', 'appVersion', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'open' &&
+                       incoming().category in ['bug', 'feature', 'support', 'feedback'] &&
+                       incoming().message is string && incoming().message.size() >= 1 && incoming().message.size() <= 2000 &&
+                       isValidOptStr(incoming(), 'userEmail', 254) &&
+                       isValidOptStr(incoming(), 'userName', 120) &&
+                       isValidOptStr(incoming(), 'subject', 120) &&
+                       isValidOptStr(incoming(), 'screen', 60) &&
+                       isValidOptStr(incoming(), 'appVersion', 40) &&
+                       isValidTimestampsCreate(incoming());
+      allow update: if isAdmin() && isValidId(feedbackId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']) &&
+                       incoming().status in ['open', 'reviewed', 'resolved'] &&
+                       isValidOptStr(incoming(), 'adminReply', 1000) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin() && isValidId(feedbackId);
+    }
+
+    match /analytics_events/{eventId} {
+      allow get: if isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(eventId) &&
+                       incoming().keys().hasAll(['userId', 'eventName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'userEmail', 'eventName', 'screen', 'detail', 'appVersion', 'createdAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().eventName is string && incoming().eventName.size() >= 1 && incoming().eventName.size() <= 60 &&
+                       isValidOptStr(incoming(), 'userEmail', 254) &&
+                       isValidOptStr(incoming(), 'screen', 60) &&
+                       isValidOptStr(incoming(), 'detail', 160) &&
+                       isValidOptStr(incoming(), 'appVersion', 40) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
   }
 }

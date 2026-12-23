@@ -6,7 +6,10 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 object PinSecurity {
-    private const val ITERATIONS = 120_000
+    private const val LEGACY_ITERATIONS = 120_000
+    private const val FAST_ITERATIONS = 4_096
+    private const val V2_PREFIX = "v2:"
+    private const val V3_PREFIX = "v3:"
     private const val KEY_LENGTH_BITS = 256
     private val random = SecureRandom()
 
@@ -36,18 +39,40 @@ object PinSecurity {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    fun hashPin(pin: String, saltHex: String): String {
+    private fun deriveHex(pin: String, saltHex: String, iterations: Int): String {
         val salt = saltHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val spec = PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, KEY_LENGTH_BITS)
+        val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, KEY_LENGTH_BITS)
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         val derived = factory.generateSecret(spec).encoded
         return derived.joinToString("") { "%02x".format(it) }
     }
 
+    fun hashPin(pin: String, saltHex: String): String {
+        val hex = deriveHex(pin, saltHex, FAST_ITERATIONS)
+        return "$V3_PREFIX$FAST_ITERATIONS:$hex"
+    }
+
+    fun needsUpgrade(storedHash: String): Boolean = !storedHash.startsWith(V3_PREFIX)
+
     fun verifyPin(pin: String, storedHash: String, saltHex: String): Boolean {
         if (!pin.matches(Regex("^\\d{4}$")) || storedHash.isBlank() || saltHex.isBlank()) return false
-        val candidate = hashPin(pin, saltHex)
-        return MessageDigest.isEqual(candidate.toByteArray(), storedHash.toByteArray())
+        val (iterations, expectedHex) = when {
+            storedHash.startsWith(V3_PREFIX) -> {
+                val parts = storedHash.removePrefix(V3_PREFIX).split(":", limit = 2)
+                if (parts.size != 2) return false
+                val iters = parts[0].toIntOrNull()?.takeIf { it in 1_000..500_000 } ?: return false
+                iters to parts[1]
+            }
+            storedHash.startsWith(V2_PREFIX) -> {
+                val parts = storedHash.removePrefix(V2_PREFIX).split(":", limit = 2)
+                if (parts.size != 2) return false
+                val iters = parts[0].toIntOrNull()?.takeIf { it in 1_000..500_000 } ?: return false
+                iters to parts[1]
+            }
+            else -> LEGACY_ITERATIONS to storedHash
+        }
+        val candidate = deriveHex(pin, saltHex, iterations)
+        return MessageDigest.isEqual(candidate.toByteArray(), expectedHex.toByteArray())
     }
 
     fun generateRecoveryPhrase(): List<String> =

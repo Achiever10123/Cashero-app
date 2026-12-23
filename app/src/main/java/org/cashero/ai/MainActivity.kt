@@ -12,7 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -50,12 +52,19 @@ class MainActivity : FragmentActivity() {
             val settings by app.preferences.settings.collectAsStateWithLifecycle(
                 initialValue = UserSettings()
             )
+            val guestMode by app.preferences.guestMode.collectAsStateWithLifecycle(
+                initialValue = false
+            )
             val launchAction by launchActionFlow.collectAsStateWithLifecycle()
             var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+            var showSignInOverlay by remember { mutableStateOf(false) }
 
             DisposableEffect(Unit) {
                 val listener = FirebaseAuth.AuthStateListener { auth ->
                     currentUser = auth.currentUser
+                    if (auth.currentUser != null) {
+                        showSignInOverlay = false
+                    }
                 }
                 Firebase.auth.addAuthStateListener(listener)
                 onDispose { Firebase.auth.removeAuthStateListener(listener) }
@@ -67,11 +76,20 @@ class MainActivity : FragmentActivity() {
                 textScale = settings.textScale,
             ) {
                 val user = currentUser
-                if (user == null) {
+                if ((user == null && !guestMode) || (user == null && showSignInOverlay)) {
                     activeViewModel = null
-                    AuthScreen()
+                    AuthScreen(
+                        allowSilentSignIn = !showSignInOverlay,
+                        onContinueAsGuest = {
+                            showSignInOverlay = false
+                            lifecycleScope.launch {
+                                app.preferences.setGuestMode(true)
+                            }
+                        },
+                    )
                 } else {
-                    val uid = user.uid
+                    val isGuest = user == null
+                    val uid = user?.uid ?: "local_guest"
                     key(uid) {
                         val vm: CasheroViewModel = viewModel(
                             key = uid,
@@ -80,8 +98,9 @@ class MainActivity : FragmentActivity() {
                                 preferences = app.preferences,
                                 appContext = app.applicationContext,
                                 userId = uid,
-                                userDisplayName = user.displayName,
-                                userEmail = user.email,
+                                userDisplayName = user?.displayName ?: if (isGuest) "Guest (Local)" else null,
+                                userEmail = user?.email,
+                                isGuest = isGuest,
                                 cloudSync = cloudSync,
                                 geminiAi = geminiAi,
                             )
@@ -93,6 +112,7 @@ class MainActivity : FragmentActivity() {
                             viewModel = vm,
                             launchAction = launchAction,
                             onLaunchActionHandled = { launchActionFlow.value = null },
+                            onRequestSignIn = { showSignInOverlay = true },
                         )
                     }
                 }

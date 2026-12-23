@@ -250,7 +250,7 @@ object IntelligenceEngine {
                 val pct = ((totalSpent.toDouble() / monthly.toDouble()) * 100.0).roundToInt()
                 val diff = monthly - totalSpent
                 val status = if (diff >= 0L) "${MoneyUtils.formatMinor(diff, currency)} remaining" else "${MoneyUtils.formatMinor(-diff, currency)} over limit"
-                lines += "Monthly budget: ${MoneyUtils.formatMinor(totalSpent, currency)} / ${MoneyUtils.formatMinor(monthly, currency)} ($pct% — $status)."
+                lines += "Monthly budget: ${MoneyUtils.formatMinor(totalSpent, currency)} / ${MoneyUtils.formatMinor(monthly, currency)} ($pct%, $status)."
             } else {
                 lines += "No overall monthly budget set yet. Say \"Set monthly budget to 1500\" to create one."
             }
@@ -374,62 +374,164 @@ object IntelligenceEngine {
         return recs.take(4)
     }
 
-    fun buildLocalAnalysis(workspace: WorkspaceData, settings: UserSettings, monthKey: String): String {
+    data class LocalAnalysisSummary(
+        val score: Int,
+        val healthLabel: String,
+        val headline: String,
+        val joke: String,
+        val spentText: String,
+        val incomeText: String,
+        val netText: String,
+        val savingsRateText: String?,
+        val topCategory: String?,
+        val topCategoryDetail: String?,
+        val alertText: String?,
+        val planText: String?,
+    ) {
+        fun asPlainText(): String = buildString {
+            appendLine("$headline (Score: $score/100, $healthLabel)")
+            appendLine(joke)
+            appendLine("Spent: $spentText | Income: $incomeText | Net: $netText")
+            topCategory?.let { appendLine("Top spend: $it ($topCategoryDetail)") }
+            alertText?.let { appendLine("Heads up: $it") }
+            planText?.let { appendLine("Next move: $it") }
+        }.trim()
+    }
+
+    data class WeeklyCheckinSummary(
+        val headline: String,
+        val joke: String,
+        val last7DaysText: String,
+        val monthRemainingText: String,
+        val transactionCount: Int,
+        val tipText: String,
+    ) {
+        fun asPlainText(): String = buildString {
+            appendLine(headline)
+            appendLine(joke)
+            appendLine("Last 7 days: $last7DaysText across $transactionCount entries.")
+            appendLine(monthRemainingText)
+            append("Tip: $tipText")
+        }.trim()
+    }
+
+    fun buildStructuredAnalysis(
+        workspace: WorkspaceData,
+        settings: UserSettings,
+        monthKey: String,
+    ): LocalAnalysisSummary {
         val currency = settings.currency
         val exps = FinanceEngine.monthExpenses(workspace, monthKey)
         val income = FinanceEngine.monthIncomeMinor(workspace, monthKey)
         val spent = exps.sumOf { it.amountMinor }
         val health = FinanceEngine.computeFinancialHealth(exps, income)
+        val label = FinanceEngine.healthLabel(health)
         val patterns = FinanceEngine.getSpendingPatterns(workspace, monthKey, currency)
         val byCat = exps.groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
             .entries.sortedByDescending { it.value }
+        val top = byCat.firstOrNull()
+        val savings = income - spent
+        val savingsRate = if (income > 0L) ((savings.toDouble() / income.toDouble()) * 100.0).roundToInt() else null
 
-        val sb = StringBuilder()
-        sb.appendLine("Health Score: $health/100 (${FinanceEngine.healthLabel(health)})")
-        sb.appendLine("Spent: ${MoneyUtils.formatMinor(spent, currency)} · Income: ${MoneyUtils.formatMinor(income, currency)}")
-        if (income > 0L) {
-            val savings = income - spent
-            val rate = ((savings.toDouble() / income.toDouble()) * 100.0).roundToInt()
-            sb.appendLine("Net Cash Flow: ${MoneyUtils.formatMinor(savings, currency)} ($rate% savings rate)")
+        val headline = when {
+            exps.isEmpty() && income == 0L -> "Quiet month so far"
+            health >= 80 -> "Wallet is vibing"
+            health >= 60 -> "Solid momentum"
+            health >= 40 -> "Slightly spicy spending"
+            else -> "Emergency snack intervention"
         }
-        if (byCat.isNotEmpty()) {
-            val top = byCat.first()
-            val share = if (spent > 0L) ((top.value.toDouble() / spent.toDouble()) * 100.0).roundToInt() else 0
-            sb.appendLine("Top Category: ${top.key} at ${MoneyUtils.formatMinor(top.value, currency)} ($share% of spending)")
+
+        val joke = when {
+            exps.isEmpty() -> "Either you achieved zen minimalism or forgot to log lunch. Either way, your bank app misses you."
+            top?.key == ExpenseCategory.FOOD.label -> "Food is running the show this month. At this rate, the delivery driver deserves a spot on your contacts favorites list."
+            top?.key == ExpenseCategory.SOFTWARE.label -> "Software & Tools leads your spend. Every free trial secretly hopes you forget the cancel date."
+            top?.key == ExpenseCategory.SHOPPING.label -> "Shopping took first place. If clicking Buy Now were cardio, you would be marathon-ready."
+            top?.key == ExpenseCategory.ENTERTAINMENT.label -> "Entertainment tops the chart. At least your budget is having a great time."
+            savingsRate != null && savingsRate >= 25 -> "Saving $savingsRate% of your income! Even your future self just sent a polite thank-you nod."
+            income > 0L && savings < 0L -> "You outspent your recorded income this month. Plot twist: math still wins, even when we ignore it."
+            else -> "Your receipts are lined up neatly. No dramatic cliffhangers yet, just smart tweaks ahead."
         }
-        if (patterns.categoryChanges.isNotEmpty()) {
-            val rise = patterns.categoryChanges.first()
-            sb.appendLine("Alert: ${rise.category.label} is up ${rise.increasePercent}% vs the same point last month.")
-        }
-        if (patterns.advice.isNotBlank()) {
-            sb.appendLine("Plan: ${patterns.advice}")
-        }
-        return sb.toString().trim()
+
+        return LocalAnalysisSummary(
+            score = health,
+            healthLabel = label,
+            headline = headline,
+            joke = joke,
+            spentText = MoneyUtils.formatMinor(spent, currency),
+            incomeText = MoneyUtils.formatMinor(income, currency),
+            netText = MoneyUtils.formatMinor(savings, currency),
+            savingsRateText = savingsRate?.let { "$it% savings rate" },
+            topCategory = top?.key,
+            topCategoryDetail = top?.let {
+                val share = if (spent > 0L) ((it.value.toDouble() / spent.toDouble()) * 100.0).roundToInt() else 0
+                "${MoneyUtils.formatMinor(it.value, currency)} ($share%)"
+            },
+            alertText = patterns.categoryChanges.firstOrNull()?.let { rise ->
+                "${rise.category.label} is up ${rise.increasePercent}% vs the same point last month."
+            },
+            planText = patterns.advice.takeIf { it.isNotBlank() },
+        )
     }
 
-    fun buildWeeklyCheckin(workspace: WorkspaceData, settings: UserSettings, monthKey: String): String {
+    fun buildStructuredCheckin(
+        workspace: WorkspaceData,
+        settings: UserSettings,
+        monthKey: String,
+    ): WeeklyCheckinSummary {
         val today = LocalDate.now()
         val weekAgo = today.minusDays(6).toString()
-        val weekSpent = workspace.expenses
+        val weekExps = workspace.expenses
             .filter { !it.excludedFromSpending && it.date >= weekAgo && it.date <= today.toString() }
-            .sumOf { it.amountMinor }
+        val weekSpent = weekExps.sumOf { it.amountMinor }
         val monthSpent = FinanceEngine.monthExpenses(workspace, monthKey).sumOf { it.amountMinor }
         val income = FinanceEngine.monthIncomeMinor(workspace, monthKey)
         val remaining = income - monthSpent
-        return buildString {
-            append("Last 7 days: ${MoneyUtils.formatMinor(weekSpent, settings.currency)} spent. ")
-            if (income > 0L) {
-                if (remaining >= 0L) {
-                    append("You still have ${MoneyUtils.formatMinor(remaining, settings.currency)} remaining against this month's income.")
-                } else {
-                    append("You are ${MoneyUtils.formatMinor(-remaining, settings.currency)} over this month's recorded income.")
-                }
-            } else {
-                append("Total for ${MoneyUtils.monthLabel(monthKey)}: ${MoneyUtils.formatMinor(monthSpent, settings.currency)}.")
-            }
+        val currency = settings.currency
+
+        val headline = when {
+            weekExps.isEmpty() -> "Spotless 7-day streak"
+            income > 0L && remaining < 0L -> "Time to tap the brakes"
+            weekExps.size >= 12 -> "Busy week for your card"
+            else -> "Weekly pulse check"
         }
+
+        val joke = when {
+            weekExps.isEmpty() -> "Zero expenses logged in the last 7 days. Impressively frugal, or your memory is playing hide and seek."
+            income > 0L && remaining < 0L -> "Your card has been putting in overtime. Maybe treat it to a cozy staycation inside your wallet."
+            weekExps.size >= 12 -> "That tap-to-pay beep basically became your theme song this week."
+            else -> "Checking in once a week keeps small leaks from turning into mysterious Tuesday bank surprises."
+        }
+
+        val remainingText = if (income > 0L) {
+            if (remaining >= 0L) "${MoneyUtils.formatMinor(remaining, currency)} left against this month's income."
+            else "${MoneyUtils.formatMinor(-remaining, currency)} over this month's recorded income."
+        } else {
+            "Month total (${MoneyUtils.monthLabel(monthKey)}): ${MoneyUtils.formatMinor(monthSpent, currency)}."
+        }
+
+        val tip = when {
+            income <= 0L -> "Log your payout or income so Cashero can calculate your true breathing room."
+            remaining < 0L -> "Pause one non-essential category for 5 days to cool down your monthly trend."
+            weekExps.isNotEmpty() -> "Pick your top spend from this week and ask: would I happily buy that twice?"
+            else -> "Use Quick Add voice input right after a purchase so nothing slips through the cracks."
+        }
+
+        return WeeklyCheckinSummary(
+            headline = headline,
+            joke = joke,
+            last7DaysText = MoneyUtils.formatMinor(weekSpent, currency),
+            monthRemainingText = remainingText,
+            transactionCount = weekExps.size,
+            tipText = tip,
+        )
     }
+
+    fun buildLocalAnalysis(workspace: WorkspaceData, settings: UserSettings, monthKey: String): String =
+        buildStructuredAnalysis(workspace, settings, monthKey).asPlainText()
+
+    fun buildWeeklyCheckin(workspace: WorkspaceData, settings: UserSettings, monthKey: String): String =
+        buildStructuredCheckin(workspace, settings, monthKey).asPlainText()
 
     /**
      * Combines structured filters + natural-language search ("food last month", "coffee over $5")

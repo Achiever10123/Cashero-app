@@ -28,6 +28,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -159,14 +160,19 @@ private suspend fun performInteractiveGoogleSignIn(context: Context): String? {
 }
 
 @Composable
-fun AuthScreen() {
+fun AuthScreen(
+    onContinueAsGuest: () -> Unit = {},
+    allowSilentSignIn: Boolean = true,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptSilentGoogleSignIn(context)
+    LaunchedEffect(allowSilentSignIn) {
+        if (allowSilentSignIn) {
+            attemptSilentGoogleSignIn(context)
+        }
     }
 
     Surface(
@@ -296,9 +302,27 @@ fun AuthScreen() {
                         Text("Continue with Google", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onContinueAsGuest,
+                    enabled = !isLoading,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CasheroTheme.colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("continue_guest_button"),
+                ) {
+                    Text(
+                        "Continue without signing in",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CasheroTheme.colors.textPrimary,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Your financial records are isolated to your Google account and protected by Firestore security rules.",
+                    text = "Guest mode saves data privately on this device. Sign in with Google anytime for cloud sync and feedback.",
                     style = MaterialTheme.typography.labelSmall,
                     color = CasheroTheme.colors.textMuted,
                     textAlign = TextAlign.Center,

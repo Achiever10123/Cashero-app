@@ -1,7 +1,5 @@
 package org.cashero.ai.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,22 +27,29 @@ import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import org.cashero.ai.BuildConfig
 import org.cashero.ai.ui.components.CasheroCard
 import org.cashero.ai.ui.components.SectionLabel
 import org.cashero.ai.ui.theme.CasheroTheme
@@ -73,7 +78,7 @@ private val HELP_FAQS = listOf(
     ),
     FaqItem(
         "How does PIN Lock & Recovery work?",
-        "Turn on 4-digit PIN lock in Settings → Security. Cashero hashes your PIN with PBKDF2-SHA256 and generates a 12-word recovery phrase — write it down safely in case you forget your PIN."
+        "Turn on 4-digit PIN lock in Settings > Security. Cashero hashes your PIN with PBKDF2-SHA256 and generates a 12-word recovery phrase, so write it down safely in case you forget your PIN."
     ),
     FaqItem(
         "What is Demo Mode?",
@@ -82,17 +87,17 @@ private val HELP_FAQS = listOf(
 )
 
 @Composable
-fun HelpScreen() {
-    val context = LocalContext.current
+fun HelpScreen(
+    isGuest: Boolean = false,
+    onRequestSignIn: () -> Unit = {},
+    onSubmitFeedback: suspend (category: String, subject: String, message: String) -> Result<String> = { _, _, _ ->
+        Result.failure(IllegalStateException("Feedback service unavailable."))
+    },
+) {
+    val scope = rememberCoroutineScope()
     var expandedIndex by remember { mutableStateOf<Int?>(0) }
     var activeLegalDoc by remember { mutableStateOf<String?>(null) }
-
-    fun openUrl(url: String) {
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            context.startActivity(intent)
-        }
-    }
+    var showFeedbackDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
@@ -149,11 +154,11 @@ fun HelpScreen() {
                 HorizontalDivider(color = CasheroTheme.colors.border)
                 LegalLinkRow(
                     icon = Icons.Rounded.SupportAgent,
-                    title = "Support & Feedback (GitHub)",
-                    subtitle = "Report an issue or request a feature online",
-                    trailingExternal = true,
-                    testTag = "link_support_github",
-                    onClick = { openUrl("https://github.com/Achiever10123/Cashero-AI/issues") }
+                    title = "Support & Feedback",
+                    subtitle = "Send a bug report, feature idea, or message right inside the app",
+                    trailingExternal = false,
+                    testTag = "link_support_feedback",
+                    onClick = { showFeedbackDialog = true }
                 )
             }
         }
@@ -206,13 +211,114 @@ fun HelpScreen() {
                     Icon(Icons.Rounded.Description, contentDescription = null, tint = CasheroTheme.colors.textMuted, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Cashero AI · Version 3.0.0",
+                        "Cashero AI · Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
                         style = MaterialTheme.typography.bodySmall,
                         color = CasheroTheme.colors.textMuted
                     )
                 }
             }
         }
+    }
+
+    if (showFeedbackDialog) {
+        var category by remember { mutableStateOf("feedback") }
+        var subject by remember { mutableStateOf("") }
+        var message by remember { mutableStateOf("") }
+        var submitting by remember { mutableStateOf(false) }
+        var errorMsg by remember { mutableStateOf<String?>(null) }
+        var ticketId by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!submitting) showFeedbackDialog = false },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(if (ticketId != null) "Feedback Sent" else "Support & Feedback", fontWeight = FontWeight.Bold) },
+            text = {
+                if (ticketId != null) {
+                    Text(
+                        "Thank you! Your message was sent directly to the Cashero AI support team (Ref #$ticketId).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CasheroTheme.colors.textSecondary,
+                    )
+                } else if (isGuest) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "Sign in with Google to send feedback directly to the Cashero AI support team.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CasheroTheme.colors.textSecondary,
+                        )
+                        Button(
+                            onClick = {
+                                showFeedbackDialog = false
+                                onRequestSignIn()
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("feedback_sign_in_btn"),
+                        ) { Text("Sign in with Google") }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("bug" to "Bug", "feature" to "Idea", "support" to "Help", "feedback" to "Note").forEach { (key, label) ->
+                                FilterChip(
+                                    selected = category == key,
+                                    onClick = { category = key },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = subject,
+                            onValueChange = { subject = it },
+                            label = { Text("Subject (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("feedback_subject_input"),
+                        )
+                        OutlinedTextField(
+                            value = message,
+                            onValueChange = { message = it; errorMsg = null },
+                            label = { Text("How can we help or improve?") },
+                            minLines = 3,
+                            modifier = Modifier.fillMaxWidth().testTag("feedback_message_input"),
+                        )
+                        errorMsg?.let { err ->
+                            Surface(shape = RoundedCornerShape(10.dp), color = CasheroTheme.colors.red.copy(alpha = 0.12f)) {
+                                Text(err, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.red, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (ticketId != null) {
+                    Button(onClick = { showFeedbackDialog = false }) { Text("Done") }
+                } else if (!isGuest) {
+                    Button(
+                        enabled = !submitting && message.isNotBlank(),
+                        onClick = {
+                            submitting = true
+                            errorMsg = null
+                            scope.launch {
+                                val res = onSubmitFeedback(category, subject, message)
+                                submitting = false
+                                res.onSuccess { ref -> ticketId = ref }
+                                    .onFailure { errorMsg = it.message ?: "Failed to send feedback." }
+                            }
+                        },
+                        modifier = Modifier.testTag("feedback_submit_btn"),
+                    ) {
+                        if (submitting) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(if (submitting) "Sending..." else "Send")
+                    }
+                }
+            },
+            dismissButton = {
+                if (ticketId == null && !submitting) {
+                    TextButton(onClick = { showFeedbackDialog = false }) { Text("Cancel") }
+                }
+            },
+        )
     }
 
     if (activeLegalDoc != null) {

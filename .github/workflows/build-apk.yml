@@ -40,18 +40,36 @@ jobs:
           done
           echo "All required Gradle wrapper files are present."
 
-      - name: Read app version metadata
+      - name: Compute bumped app version
         id: meta
         shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          VERSION_NAME="$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          VERSION_CODE="$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*([0-9]+).*/\1/')"
-          VERSION_NAME="${VERSION_NAME:-0.0.0}"
-          VERSION_CODE="${VERSION_CODE:-0}"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "Detected version ${VERSION_NAME} (build ${VERSION_CODE})"
+          BASE_VERSION_NAME="$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          BASE_VERSION_CODE="$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*([0-9]+).*/\1/' | grep -E '^[0-9]+$' || true)"
+          if [ -z "$BASE_VERSION_CODE" ]; then
+            BASE_VERSION_CODE="$(grep -E 'versionCode\s*=\s*ciVersionCode\s*\?:\s*[0-9]+' app/build.gradle.kts | head -n 1 | sed -E 's/.*\?:\s*([0-9]+).*/\1/')"
+          fi
+          BASE_VERSION_NAME="${BASE_VERSION_NAME:-3.1.0}"
+          BASE_VERSION_CODE="${BASE_VERSION_CODE:-25}"
+          RUN_NUM="${RUN_NUMBER:-0}"
+
+          BUMPED_CODE=$((BASE_VERSION_CODE + RUN_NUM))
+          if [ "$REF_TYPE" = "tag" ]; then
+            BUMPED_NAME="${REF_NAME#v}"
+          else
+            MAJOR_MINOR="$(echo "$BASE_VERSION_NAME" | awk -F. '{print $1 "." $2}')"
+            BUMPED_NAME="${MAJOR_MINOR}.${RUN_NUM}"
+          fi
+
+          echo "version_name=${BUMPED_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${BUMPED_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Base version: ${BASE_VERSION_NAME} (build ${BASE_VERSION_CODE})"
+          echo "Bumped APK version: ${BUMPED_NAME} (build ${BUMPED_CODE})"
 
       - name: Restore google-services.json
         shell: bash
@@ -142,7 +160,10 @@ jobs:
 
       - name: Build Debug APK
         shell: bash
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: ./gradlew :app:assembleDebug -PappVersionCode="${VERSION_CODE}" -PappVersionName="${VERSION_NAME}" --no-daemon --stacktrace
 
       - name: Prepare shareable APK files
         shell: bash

@@ -355,6 +355,8 @@ data class UserSettings(
     val debtExtraPaymentMinor: Long = 0L,
     val soundEffectsEnabled: Boolean = true,
     val hapticFeedbackEnabled: Boolean = true,
+    val autoUpdateEnabled: Boolean = true,
+    val dismissedUpdateTag: String = "",
 )
 
 data class WorkspaceData(

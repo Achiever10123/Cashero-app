@@ -76,41 +76,55 @@ class FeedbackEngine(
         playHaptic(effect)
     }
 
+    private val pcmCache = java.util.concurrent.ConcurrentHashMap<FeedbackEffect, ShortArray>()
+    private val pendingTaps = java.util.concurrent.atomic.AtomicInteger(0)
+
     private fun playSound(effect: FeedbackEffect) {
+        if (effect == FeedbackEffect.TAP) {
+            // Avoid queuing multiple tap clicks during rapid PIN typing or fast tab switching.
+            if (pendingTaps.get() >= 1) return
+            pendingTaps.incrementAndGet()
+        }
         audioExecutor.execute {
-            runCatching {
-                val sampleRate = DEFAULT_SAMPLE_RATE
-                val pcm = synthesizePcm(effect, sampleRate)
-                if (pcm.isEmpty()) return@runCatching
-                val byteCount = pcm.size * 2
-                val minBuf = AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(byteCount)
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                val format = AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(format)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .setBufferSizeInBytes(maxOf(minBuf, byteCount))
-                    .build()
-                try {
-                    track.write(pcm, 0, pcm.size)
-                    track.play()
-                    val sleepMs = ((pcm.size.toDouble() / sampleRate) * 1000.0).toLong() + 25L
-                    Thread.sleep(sleepMs)
-                } finally {
-                    runCatching { track.stop() }
-                    runCatching { track.release() }
+            try {
+                runCatching {
+                    val sampleRate = DEFAULT_SAMPLE_RATE
+                    val pcm = pcmCache.getOrPut(effect) { synthesizePcm(effect, sampleRate) }
+                    if (pcm.isEmpty()) return@runCatching
+                    val byteCount = pcm.size * 2
+                    val minBuf = AudioTrack.getMinBufferSize(
+                        sampleRate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                    ).coerceAtLeast(byteCount)
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    val format = AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                    val track = AudioTrack.Builder()
+                        .setAudioAttributes(attrs)
+                        .setAudioFormat(format)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .setBufferSizeInBytes(maxOf(minBuf, byteCount))
+                        .build()
+                    try {
+                        track.write(pcm, 0, pcm.size)
+                        track.play()
+                        val sleepMs = ((pcm.size.toDouble() / sampleRate) * 1000.0).toLong() + 10L
+                        Thread.sleep(sleepMs)
+                    } finally {
+                        runCatching { track.stop() }
+                        runCatching { track.release() }
+                    }
+                }
+            } finally {
+                if (effect == FeedbackEffect.TAP) {
+                    pendingTaps.decrementAndGet()
                 }
             }
         }

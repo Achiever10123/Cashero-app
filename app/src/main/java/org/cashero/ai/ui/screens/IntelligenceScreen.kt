@@ -49,13 +49,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -171,27 +174,13 @@ fun IntelligenceScreen(
                             Text("Weekly Check-In")
                         }
                     }
-                    state.lastAnalysis?.let {
+                    state.lastAnalysisSummary?.let { summary ->
                         Spacer(Modifier.height(10.dp))
-                        Surface(shape = RoundedCornerShape(10.dp), color = CasheroTheme.colors.cardAlt) {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CasheroTheme.colors.textPrimary,
-                                modifier = Modifier.fillMaxWidth().padding(12.dp)
-                            )
-                        }
+                        StructuredAnalysisCard(summary)
                     }
-                    state.lastCheckin?.let {
+                    state.lastCheckinSummary?.let { summary ->
                         Spacer(Modifier.height(8.dp))
-                        Surface(shape = RoundedCornerShape(10.dp), color = CasheroTheme.colors.teal.copy(alpha = 0.1f)) {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CasheroTheme.colors.textPrimary,
-                                modifier = Modifier.fillMaxWidth().padding(12.dp)
-                            )
-                        }
+                        StructuredCheckinCard(summary)
                     }
                 }
             }
@@ -219,7 +208,7 @@ fun IntelligenceScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Powered by Gemini with live awareness of your budget, goals, and transactions — no API key needed. Say \"hi\", ask about spending, or give a command like \"Add expense 18 for coffee today\". Record changes always wait for your approval.",
+                            "Fast everyday chat powered by Gemini Flash-Lite (with Gemini Hydrogen for complex planning and receipt scans). Say \"hi\", ask about spending, or type \"Add expense 18 for coffee today\". Record changes always wait for your approval.",
                             style = MaterialTheme.typography.bodySmall,
                             color = CasheroTheme.colors.textSecondary
                         )
@@ -408,3 +397,206 @@ fun IntelligenceScreen(
         }
     }
 }
+
+@Composable
+private fun StructuredAnalysisCard(summary: IntelligenceEngine.LocalAnalysisSummary) {
+    val scoreColor = when {
+        summary.score >= 75 -> CasheroTheme.colors.green
+        summary.score >= 50 -> CasheroTheme.colors.yellow
+        else -> CasheroTheme.colors.red
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CasheroTheme.colors.cardAlt,
+        border = BorderStroke(1.dp, CasheroTheme.colors.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        summary.headline,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = CasheroTheme.colors.textPrimary,
+                    )
+                    Text(
+                        summary.healthLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scoreColor,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = scoreColor.copy(alpha = 0.16f),
+                ) {
+                    Text(
+                        "${summary.score}/100",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = scoreColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = CasheroTheme.colors.accent.copy(alpha = 0.08f),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.SentimentSatisfiedAlt,
+                        contentDescription = null,
+                        tint = CasheroTheme.colors.accent,
+                        modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                    )
+                    Text(
+                        summary.joke,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontStyle = FontStyle.Italic,
+                        color = CasheroTheme.colors.textPrimary,
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MiniMetricBox("Spent", summary.spentText, Modifier.weight(1f))
+                MiniMetricBox("Income", summary.incomeText, Modifier.weight(1f))
+                MiniMetricBox("Net", summary.netText, Modifier.weight(1f))
+            }
+            if (summary.topCategory != null || summary.savingsRateText != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    summary.topCategory?.let { cat ->
+                        Text(
+                            "Top: $cat (${summary.topCategoryDetail.orEmpty()})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CasheroTheme.colors.textSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    summary.savingsRateText?.let { rate ->
+                        Text(
+                            rate,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CasheroTheme.colors.teal,
+                        )
+                    }
+                }
+            }
+            summary.alertText?.let { alert ->
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = CasheroTheme.colors.yellow,
+                        modifier = Modifier.size(15.dp).padding(top = 1.dp),
+                    )
+                    Text(alert, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.textPrimary)
+                }
+            }
+            summary.planText?.let { plan ->
+                Text(
+                    "Next move: $plan",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CasheroTheme.colors.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StructuredCheckinCard(summary: IntelligenceEngine.WeeklyCheckinSummary) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CasheroTheme.colors.teal.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, CasheroTheme.colors.teal.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    summary.headline,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = CasheroTheme.colors.textPrimary,
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = CasheroTheme.colors.teal.copy(alpha = 0.16f),
+                ) {
+                    Text(
+                        "${summary.transactionCount} entries",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CasheroTheme.colors.teal,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            Text(
+                summary.joke,
+                style = MaterialTheme.typography.bodySmall,
+                fontStyle = FontStyle.Italic,
+                color = CasheroTheme.colors.textPrimary,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MiniMetricBox("Last 7 Days", summary.last7DaysText, Modifier.weight(1f))
+                Box(modifier = Modifier.weight(1.4f)) {
+                    Text(
+                        summary.monthRemainingText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CasheroTheme.colors.textSecondary,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    Icons.Rounded.Lightbulb,
+                    contentDescription = null,
+                    tint = CasheroTheme.colors.yellow,
+                    modifier = Modifier.size(15.dp).padding(top = 1.dp),
+                )
+                Text(summary.tipText, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.textPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniMetricBox(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = CasheroTheme.colors.card,
+        border = BorderStroke(1.dp, CasheroTheme.colors.border),
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
+            Text(
+                value,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = CasheroTheme.colors.textPrimary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+

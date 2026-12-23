@@ -6,9 +6,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,15 +22,23 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import android.util.Log
+import org.cashero.ai.data.AdminRepository
+import org.cashero.ai.data.AnalyticsEventRecord
+import org.cashero.ai.data.AppUpdateInfo
+import org.cashero.ai.data.AppUpdateManager
 import org.cashero.ai.data.CasheroRepository
 import org.cashero.ai.data.CloudSyncRepository
 import org.cashero.ai.data.FeedbackEffect
 import org.cashero.ai.data.FeedbackEngine
+import org.cashero.ai.data.FeedbackSubmission
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.NotificationHelper
 import org.cashero.ai.data.PreferencesRepository
 import org.cashero.ai.data.QuoteService
 import org.cashero.ai.data.ReceiptScanResult
+import org.cashero.ai.data.UpdateCheckResult
+import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.widget.CasheroSummaryWidget
 import org.cashero.ai.domain.AppNotification
 import org.cashero.ai.domain.AssistantMessage
@@ -72,8 +82,12 @@ data class CasheroUiState(
     val quoteVisible: Boolean = true,
     val lastAnalysis: String? = null,
     val lastCheckin: String? = null,
+    val lastAnalysisSummary: IntelligenceEngine.LocalAnalysisSummary? = null,
+    val lastCheckinSummary: IntelligenceEngine.WeeklyCheckinSummary? = null,
     val userDisplayName: String = "",
     val userEmail: String = "",
+    val isGuest: Boolean = false,
+    val isAdmin: Boolean = false,
     val syncStatus: String = "Connecting…",
     val isSyncing: Boolean = false,
     val aiLoading: Boolean = false,
@@ -89,9 +103,13 @@ class CasheroViewModel(
     private val userId: String,
     private val userDisplayName: String?,
     private val userEmail: String?,
+    private val isGuest: Boolean = false,
     private val cloudSync: CloudSyncRepository,
     private val geminiAi: GeminiAiService,
 ) : ViewModel() {
+
+    private val isAdmin: Boolean = !isGuest && AdminRepository.isAdminEmail(userEmail)
+    private val adminRepository = AdminRepository(appContext)
 
     private val _activeMonthKey = MutableStateFlow(MoneyUtils.currentMonthKey())
     private val _activeYear = MutableStateFlow(LocalDate.now().year)
@@ -104,15 +122,39 @@ class CasheroViewModel(
     private val _quoteVisible = MutableStateFlow(true)
     private val _lastAnalysis = MutableStateFlow<String?>(null)
     private val _lastCheckin = MutableStateFlow<String?>(null)
-    private val _syncStatus = MutableStateFlow("Connecting…")
+    private val _lastAnalysisSummary = MutableStateFlow<IntelligenceEngine.LocalAnalysisSummary?>(null)
+    private val _lastCheckinSummary = MutableStateFlow<IntelligenceEngine.WeeklyCheckinSummary?>(null)
+    private val _syncStatus = MutableStateFlow(if (isGuest) "Local guest mode" else "Connecting...")
     private val _isSyncing = MutableStateFlow(false)
     private val _aiLoading = MutableStateFlow(false)
     private val _aiError = MutableStateFlow<String?>(null)
     private val _lastFailedPrompt = MutableStateFlow<String?>(null)
+
+    private val _adminFeedback = MutableStateFlow<List<FeedbackSubmission>>(emptyList())
+    val adminFeedback: StateFlow<List<FeedbackSubmission>> = _adminFeedback
+    private val _adminAnalytics = MutableStateFlow<List<AnalyticsEventRecord>>(emptyList())
+    val adminAnalytics: StateFlow<List<AnalyticsEventRecord>> = _adminAnalytics
+    private val _adminLoading = MutableStateFlow(false)
+    val adminLoading: StateFlow<Boolean> = _adminLoading
+    private val _adminError = MutableStateFlow<String?>(null)
+    val adminError: StateFlow<String?> = _adminError
+
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate
+    private val _isCheckingUpdates = MutableStateFlow(false)
+    val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates
+    private val _updateStatusMessage = MutableStateFlow<String?>(null)
+    val updateStatusMessage: StateFlow<String?> = _updateStatusMessage
+    private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState
+
     private var lastAlertedPeriodKey: String = ""
     private var lastWidgetSignature: String = ""
     private var syncJob: Job? = null
+    private var adminJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var initialSyncHandled = false
+    private var autoUpdateChecked = false
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
@@ -127,16 +169,29 @@ class CasheroViewModel(
             preferences.settings.collect { s ->
                 feedbackEngine.soundEnabled = s.soundEffectsEnabled
                 feedbackEngine.hapticEnabled = s.hapticFeedbackEnabled
+                if (!autoUpdateChecked) {
+                    autoUpdateChecked = true
+                    if (s.autoUpdateEnabled) {
+                        checkForUpdates(manual = false, dismissedTag = s.dismissedUpdateTag)
+                    }
+                }
             }
         }
         refreshDailyQuote()
-        startCloudSync()
+        if (!isGuest) {
+            startCloudSync()
+            trackEvent("app_open", screen = "dashboard")
+            if (isAdmin) {
+                refreshAdminData()
+            }
+        }
     }
 
     private fun startCloudSync() {
+        if (isGuest) return
         syncJob?.cancel()
         syncJob = viewModelScope.launch {
-            _syncStatus.value = "Syncing…"
+            _syncStatus.value = "Syncing..."
             try {
                 cloudSync.observeAll(userId).collect { snapshot ->
                     if (!initialSyncHandled) {
@@ -207,10 +262,10 @@ class CasheroViewModel(
     }
 
     fun syncNow() {
-        if (_isSyncing.value) return
+        if (isGuest || _isSyncing.value) return
         viewModelScope.launch {
             _isSyncing.value = true
-            _syncStatus.value = "Syncing…"
+            _syncStatus.value = "Syncing..."
             val localWorkspace = repository.observeWorkspace(isDemo = false).first()
             val localSettings = preferences.settings.first()
             val res = cloudSync.uploadLocalWorkspace(localWorkspace, localSettings)
@@ -227,7 +282,7 @@ class CasheroViewModel(
     }
 
     private fun mirrorToCloud(demo: Boolean, op: suspend () -> Result<Unit>) {
-        if (demo) return
+        if (demo || isGuest) return
         viewModelScope.launch {
             val res = op()
             if (res.isSuccess) {
@@ -240,10 +295,79 @@ class CasheroViewModel(
     }
 
     private suspend fun mirrorSettingsToCloud() {
-        if (isDemo()) return
+        if (isDemo() || isGuest) return
         val latest = preferences.settings.first()
         val res = cloudSync.pushSettings(latest)
         _syncStatus.value = if (res.isSuccess) "Synced live" else "Sync error: ${res.exceptionOrNull()?.message ?: "Failed"}"
+    }
+
+    fun trackEvent(eventName: String, screen: String = "", detail: String = "") {
+        if (isGuest) return
+        viewModelScope.launch {
+            adminRepository.logEvent(eventName, screen, detail)
+        }
+    }
+
+    suspend fun submitFeedback(category: String, subject: String, message: String): Result<String> {
+        return adminRepository.submitFeedback(
+            category = category,
+            subject = subject,
+            message = message,
+            screen = "help",
+            userName = userDisplayName,
+            userEmail = userEmail,
+        )
+    }
+
+    fun refreshAdminData() {
+        if (!isAdmin || isGuest) return
+        adminJob?.cancel()
+        adminJob = viewModelScope.launch {
+            _adminLoading.value = true
+            _adminError.value = null
+            launch {
+                try {
+                    adminRepository.observeAllFeedback().collect { list ->
+                        _adminFeedback.value = list
+                        _adminLoading.value = false
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _adminError.value = e.message ?: "Unable to load feedback."
+                    _adminLoading.value = false
+                }
+            }
+            launch {
+                try {
+                    adminRepository.observeRecentAnalytics().collect { list ->
+                        _adminAnalytics.value = list
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _adminError.value = e.message ?: "Unable to load analytics."
+                }
+            }
+        }
+    }
+
+    fun updateFeedbackStatus(id: String, status: String, reply: String) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            adminRepository.updateFeedbackStatus(id, status, reply)
+                .onSuccess { emitMessage("Feedback updated.") }
+                .onFailure { emitMessage(it.message ?: "Failed to update feedback.") }
+        }
+    }
+
+    fun deleteFeedback(id: String) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            adminRepository.deleteFeedback(id)
+                .onSuccess { emitMessage("Feedback deleted.") }
+                .onFailure { emitMessage(it.message ?: "Failed to delete feedback.") }
+        }
     }
 
     private val workspaceFlow = preferences.settings
@@ -345,8 +469,12 @@ class CasheroViewModel(
             quoteVisible = extra.quoteVisible,
             lastAnalysis = extra.lastAnalysis,
             lastCheckin = extra.lastCheckin,
+            lastAnalysisSummary = _lastAnalysisSummary.value,
+            lastCheckinSummary = _lastCheckinSummary.value,
             userDisplayName = userDisplayName.orEmpty(),
             userEmail = userEmail.orEmpty(),
+            isGuest = isGuest,
+            isAdmin = isAdmin,
             syncStatus = aiSync.syncStatus,
             isSyncing = aiSync.isSyncing,
             aiLoading = aiSync.aiLoading,
@@ -598,6 +726,100 @@ class CasheroViewModel(
         feedbackEngine.play(FeedbackEffect.MILESTONE, forceSound = true, forceHaptic = feedbackEngine.hapticEnabled)
     }
 
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.updateAutoUpdateEnabled(enabled)
+            feedbackEngine.play(if (enabled) FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
+            if (enabled) {
+                checkForUpdates(manual = false, dismissedTag = uiState.value.settings.dismissedUpdateTag)
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true, dismissedTag: String = "") {
+        if (_isCheckingUpdates.value) return
+        viewModelScope.launch {
+            _isCheckingUpdates.value = true
+            if (manual) _updateStatusMessage.value = "Checking GitHub releases..."
+            when (val res = AppUpdateManager.checkForUpdates()) {
+                is UpdateCheckResult.Available -> {
+                    val info = res.info
+                    if (!manual && dismissedTag.isNotBlank() && dismissedTag == info.latestTag) {
+                        _updateStatusMessage.value = "Update ${info.latestTag} available"
+                    } else {
+                        _availableUpdate.value = info
+                        _updateStatusMessage.value = "Update ${info.latestTag} available"
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateStatusMessage.value = "Up to date (v${res.currentVersion})"
+                    if (manual) emitMessage("You are on the latest version (v${res.currentVersion}).")
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateStatusMessage.value = if (manual) res.message else null
+                    if (manual) emitMessage(res.message)
+                }
+            }
+            _isCheckingUpdates.value = false
+        }
+    }
+
+    fun keepCurrentVersion(tag: String) {
+        cancelUpdateDownload()
+        _availableUpdate.value = null
+        viewModelScope.launch {
+            preferences.setDismissedUpdateTag(tag)
+            emitMessage("Keeping current version.")
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateDownloadState.value !is UpdateDownloadState.Downloading) {
+            _availableUpdate.value = null
+            _updateDownloadState.value = UpdateDownloadState.Idle
+        }
+    }
+
+    fun startInAppUpdate(info: AppUpdateInfo) {
+        if (_updateDownloadState.value is UpdateDownloadState.Downloading) return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateDownloadState.value = UpdateDownloadState.Downloading(
+                progress = 0f,
+                downloadedBytes = 0L,
+                totalBytes = info.apkSizeBytes,
+                verifying = false,
+            )
+            val result = AppUpdateManager.downloadApk(
+                context = appContext,
+                info = info,
+                onProgress = { downloaded, total, verifying ->
+                    val pct = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    _updateDownloadState.value = UpdateDownloadState.Downloading(
+                        progress = pct,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                        verifying = verifying,
+                    )
+                },
+            )
+            result.onSuccess { file ->
+                _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(file.absolutePath)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _updateDownloadState.value = UpdateDownloadState.Error(
+                    err.message ?: "Failed to download update."
+                )
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateDownloadState.value = UpdateDownloadState.Idle
+    }
+
     fun setAutoLockTimeout(seconds: Int) {
         viewModelScope.launch {
             preferences.updateAutoLockTimeout(seconds)
@@ -635,11 +857,20 @@ class CasheroViewModel(
     }
 
     // ─── PIN & Biometric Security ──────────────────────────────────
-    fun unlockWithPin(pin: String): Boolean {
+    suspend fun unlockWithPin(pin: String): Boolean {
         val s = uiState.value.settings
-        val ok = PinSecurity.verifyPin(pin, s.pinHash, s.pinSalt)
+        val ok = withContext(Dispatchers.Default) {
+            PinSecurity.verifyPin(pin, s.pinHash, s.pinSalt)
+        }
         if (ok) {
             _isUnlocked.value = true
+            // Silently migrate legacy 120k-iteration PIN hashes to fast v2 format so future unlocks are instant.
+            if (PinSecurity.needsUpgrade(s.pinHash)) {
+                viewModelScope.launch(Dispatchers.Default) {
+                    val fastHash = PinSecurity.hashPin(pin, s.pinSalt)
+                    preferences.updatePinHash(fastHash)
+                }
+            }
         }
         return ok
     }
@@ -794,6 +1025,7 @@ class CasheroViewModel(
 
             evaluateBudgetAlertsAfterExpense(expense, prevExpenses, demo)
             feedbackEngine.play(FeedbackEffect.SUCCESS)
+            trackEvent("expense_added", screen = "quick_add", detail = expense.category)
             emitMessage("Added ${MoneyUtils.formatMinor(amountMinor, curr)} to ${expense.category}.")
         }
     }
@@ -1282,11 +1514,12 @@ class CasheroViewModel(
             _aiError.value = null
             _lastFailedPrompt.value = null
             _aiLoading.value = true
+            trackEvent("ai_chat_sent", screen = "intelligence")
             try {
                 val snapshot = uiState.value
                 val result = geminiAi.chat(
                     userMessage = trimmed,
-                    history = snapshot.workspace.assistantMessages + userMsg,
+                    history = snapshot.workspace.assistantMessages,
                     workspace = snapshot.workspace,
                     settings = snapshot.settings,
                     activeMonthKey = snapshot.activeMonthKey,
@@ -1305,7 +1538,17 @@ class CasheroViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _aiError.value = e.message ?: "Unable to reach Gemini right now. Please try again."
+                Log.e("CasheroViewModel", "Chat AI failed [${e::class.java.simpleName}]: ${e.message} cause=${e.cause?.message}", e)
+                val rawMsg = e.message.orEmpty().trim()
+                val causeMsg = e.cause?.message.orEmpty().trim()
+                _aiError.value = when {
+                    rawMsg.contains("something unexpected", ignoreCase = true) && causeMsg.isNotBlank() ->
+                        "Chat AI hit a snag: $causeMsg. Please tap Retry."
+                    rawMsg.contains("something unexpected", ignoreCase = true) ->
+                        "Chat AI could not process that response right now. Please tap Retry."
+                    rawMsg.isNotBlank() -> rawMsg
+                    else -> "Unable to reach Gemini right now. Please try again."
+                }
                 _lastFailedPrompt.value = trimmed
             } finally {
                 _aiLoading.value = false
@@ -1410,18 +1653,26 @@ class CasheroViewModel(
             repository.clearAssistantMessages(isDemo())
             _lastAnalysis.value = null
             _lastCheckin.value = null
+            _lastAnalysisSummary.value = null
+            _lastCheckinSummary.value = null
             emitMessage("Saved intelligence history cleared.")
         }
     }
 
     fun runLocalAnalysis() {
         val state = uiState.value
-        _lastAnalysis.value = IntelligenceEngine.buildLocalAnalysis(state.workspace, state.settings, state.activeMonthKey)
+        val summary = IntelligenceEngine.buildStructuredAnalysis(state.workspace, state.settings, state.activeMonthKey)
+        _lastAnalysisSummary.value = summary
+        _lastAnalysis.value = summary.asPlainText()
+        trackEvent("ai_analysis_run", screen = "intelligence")
     }
 
     fun runWeeklyCheckin() {
         val state = uiState.value
-        _lastCheckin.value = IntelligenceEngine.buildWeeklyCheckin(state.workspace, state.settings, state.activeMonthKey)
+        val summary = IntelligenceEngine.buildStructuredCheckin(state.workspace, state.settings, state.activeMonthKey)
+        _lastCheckinSummary.value = summary
+        _lastCheckin.value = summary.asPlainText()
+        trackEvent("ai_checkin_run", screen = "intelligence")
     }
 
     // ─── Freelancer Workspace ──────────────────────────────────────
@@ -1735,6 +1986,7 @@ class CasheroViewModel(
         private val userId: String,
         private val userDisplayName: String?,
         private val userEmail: String?,
+        private val isGuest: Boolean = false,
         private val cloudSync: CloudSyncRepository,
         private val geminiAi: GeminiAiService,
     ) : ViewModelProvider.Factory {
@@ -1747,6 +1999,7 @@ class CasheroViewModel(
                 userId = userId,
                 userDisplayName = userDisplayName,
                 userEmail = userEmail,
+                isGuest = isGuest,
                 cloudSync = cloudSync,
                 geminiAi = geminiAi,
             ) as T

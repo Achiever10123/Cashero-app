@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Flag
@@ -56,6 +57,7 @@ enum class SubDestination(val title: String) {
     PAYOUTS("Monthly Payouts"),
     SETTINGS("Settings"),
     HELP("Help & Legal"),
+    ADMIN_PANEL("Admin Panel"),
 }
 
 private data class HubItem(
@@ -138,24 +140,41 @@ fun MoreHubScreen(
         ),
     )
 
-    val appItems = listOf(
-        HubItem(
-            destination = SubDestination.SETTINGS,
-            title = "Settings & Backups",
-            subtitle = "Currency, dark mode, text size, PIN lock & exports",
-            icon = Icons.Rounded.Settings,
-            color = CasheroTheme.colors.textSecondary,
-            testTag = "more_settings",
-        ),
-        HubItem(
-            destination = SubDestination.HELP,
-            title = "Help, Privacy & Terms",
-            subtitle = "FAQs, Privacy Policy, Terms of Service & support",
-            icon = Icons.Rounded.HelpOutline,
-            color = CasheroTheme.colors.accent,
-            testTag = "more_help",
-        ),
-    )
+    val appItems = buildList {
+        add(
+            HubItem(
+                destination = SubDestination.SETTINGS,
+                title = "Settings & Backups",
+                subtitle = "Currency, dark mode, text size, PIN lock & exports",
+                icon = Icons.Rounded.Settings,
+                color = CasheroTheme.colors.textSecondary,
+                testTag = "more_settings",
+            )
+        )
+        add(
+            HubItem(
+                destination = SubDestination.HELP,
+                title = "Help, Privacy & Terms",
+                subtitle = "FAQs, in-app support, Privacy Policy & Terms",
+                icon = Icons.Rounded.HelpOutline,
+                color = CasheroTheme.colors.accent,
+                testTag = "more_help",
+            )
+        )
+        if (state.isAdmin) {
+            add(
+                HubItem(
+                    destination = SubDestination.ADMIN_PANEL,
+                    title = "Admin Panel",
+                    subtitle = "User feedback inbox, interactions & analytics",
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    color = CasheroTheme.colors.teal,
+                    badge = "Owner",
+                    testTag = "more_admin_panel",
+                )
+            )
+        }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),

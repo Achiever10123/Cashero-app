@@ -11,11 +11,14 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        val ciVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull()
+        val ciVersionName = (project.findProperty("appVersionName") as String?)?.takeIf { it.isNotBlank() }
+
         applicationId = "com.aistudio.cashero.kxmpzq"
         minSdk = 24
         targetSdk = 36
-        versionCode = 24
-        versionName = "3.0.0"
+        versionCode = ciVersionCode ?: 25
+        versionName = ciVersionName ?: "3.1.0"
 
         vectorDrawables {
             useSupportLibrary = true

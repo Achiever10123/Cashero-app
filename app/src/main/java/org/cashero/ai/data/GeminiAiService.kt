@@ -10,6 +10,7 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -19,6 +20,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.cashero.ai.domain.AssistantMessage
 import org.cashero.ai.domain.ExpenseCategory
@@ -29,10 +31,16 @@ import org.cashero.ai.domain.UserSettings
 import org.cashero.ai.domain.WorkspaceData
 
 private const val TAG = "GeminiAiService"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FAST_CHAT_MODEL = "gemini-3.5-flash-lite"
+private const val COMPLEX_MODEL = "gemini-4-hydrogen"
+private const val FAST_TIMEOUT_MS = 22_000L
+private const val COMPLEX_TIMEOUT_MS = 28_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val COMPLEX_PROMPT_REGEX = Regex(
+    "\\b(strategy|forecast|tax|taxes|debt|snowball|avalanche|amortiz|invoice|profitability|project|multi[-\\s]?month|annual|year[-\\s]?over[-\\s]?year|compare|optimize|plan|portfolio|projection|scenario|split\\s+\\d+\\s+ways)\\b",
+    RegexOption.IGNORE_CASE
+)
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -41,27 +49,24 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "overloaded",
     "high demand",
     "resource exhausted",
+    "resource_exhausted",
     "quota",
     "rate limit",
+    "too many requests",
     "timeout",
     "deadline exceeded",
-)
-
-@Serializable
-data class GeminiActionPayload(
-    val type: String = "",
-    val amountMinor: Long = 0,
-    val description: String = "",
-    val category: String = "Other",
-    val date: String = "",
-    val goalName: String = "",
 )
 
 @Serializable
 data class GeminiChatEnvelope(
     val reply: String,
     val hasAction: Boolean = false,
-    val action: GeminiActionPayload? = null,
+    val actionType: String? = null,
+    val amountMinor: Long? = null,
+    val description: String? = null,
+    val category: String? = null,
+    val date: String? = null,
+    val goalName: String? = null,
 )
 
 data class GeminiChatResult(
@@ -84,57 +89,42 @@ class GeminiAiService {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    // Flat schema avoids nested-optional object quirks in gemini-3.5-flash-lite structured output.
     private val responseSchema = Schema.obj(
-        mapOf(
+        properties = mapOf(
             "reply" to Schema.string("Friendly, concise, helpful response using the user's real financial context."),
-            "hasAction" to Schema.boolean("True only when the user asks to record/update an expense, income, budget, category budget, goal, or goal contribution."),
-            "action" to Schema.obj(
-                properties = mapOf(
-                    "type" to Schema.string("One of: expense, income, budget, category-budget, goal, goal-contribution"),
-                    "amountMinor" to Schema.long("Amount in minor units (e.g., cents for USD, whole units for JPY). Must be > 0."),
-                    "description" to Schema.string("Short note or description for the expense/income."),
-                    "category" to Schema.string("Exact expense category label: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other."),
-                    "date" to Schema.string("ISO date YYYY-MM-DD (default today if unspecified)."),
-                    "goalName" to Schema.string("Name of the savings goal when type is goal or goal-contribution."),
-                ),
-                optionalProperties = listOf("description", "category", "date", "goalName"),
-            ),
+            "hasAction" to Schema.boolean("True only when the user asks to record or update an expense, income, budget, category budget, goal, or goal contribution."),
+            "actionType" to Schema.string("One of: expense, income, budget, category-budget, goal, goal-contribution. Null if hasAction is false.", nullable = true),
+            "amountMinor" to Schema.integer("Amount in minor units (e.g., cents for USD, whole units for JPY). Must be > 0 when hasAction is true.", nullable = true),
+            "description" to Schema.string("Short note or description for the expense or income.", nullable = true),
+            "category" to Schema.string("Exact category label: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other.", nullable = true),
+            "date" to Schema.string("ISO date YYYY-MM-DD (default today if unspecified).", nullable = true),
+            "goalName" to Schema.string("Name of the savings goal when actionType is goal or goal-contribution.", nullable = true),
         ),
-        optionalProperties = listOf("action"),
+        optionalProperties = listOf("actionType", "amountMinor", "description", "category", "date", "goalName"),
     )
 
-    private val primaryModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = PRIMARY_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = this@GeminiAiService.responseSchema
-                maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
-                }
-            },
-            systemInstruction = content {
-                text(
-                    """
-                    You are Cashero Intelligence, the warm, sharp financial assistant inside Cashero AI.
-                    Always respond strictly in the required JSON schema.
-                    Rules:
-                    - Casual greetings ("hi", "hello", "hey"): greet warmly, share 1 concise live insight from the user's real numbers (spending, budget remaining, top category, or goal progress), and suggest 2-3 quick things they can ask.
-                    - Natural language parsing: understand shorthand like "coffee 4.50", "paid 25 for uber yesterday", "lunch split 3 ways 90 total" (compute user's share: 30), "cap food at 400", "save 50 for laptop", "got paid 1200 client design", and relative dates ("today", "yesterday", "2 days ago").
-                    - Whenever the user asks to log an expense, record income, set monthly budget, set category budget limit, create a goal, or add to a goal, set hasAction=true and populate action with exact minor units (x100 for 2-decimal currencies, x1 for JPY).
-                    - Infer the closest category label from: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other.
-                    - Never claim a record is already saved; tell them to tap Approve below.
-                    - Keep replies concise, crisp, and grounded only in the provided snapshot (no filler).
-                    """.trimIndent()
-                )
-            }
+    private val chatSystemInstruction = content {
+        text(
+            """
+            You are Cashero Intelligence, the sharp, friendly financial assistant with a light sense of humor inside Cashero AI.
+            Always respond strictly in the required JSON schema.
+            Rules:
+            - Casual greetings ("hi", "hello", "hey"): greet warmly, share 1 concise live insight from the user's real numbers (spending, budget remaining, top category, or goal progress), and suggest 2-3 quick things they can ask.
+            - Light humor: keep tone upbeat, warm, and witty (gentle jokes about coffee or delivery runs are fine), never harsh or sarcastic, no emojis, no em dashes.
+            - Natural language parsing: understand shorthand like "coffee 4.50", "paid 25 for uber yesterday", "lunch split 3 ways 90 total" (compute user's share: 30), "cap food at 400", "save 50 for laptop", "got paid 1200 client design", and relative dates ("today", "yesterday", "2 days ago").
+            - Whenever the user asks to log an expense, record income, set monthly budget, set category budget limit, create a goal, or add to a goal, set hasAction=true and populate actionType and amountMinor in exact minor units (x100 for 2-decimal currencies, x1 for JPY). Otherwise set hasAction=false.
+            - Infer the closest category label from: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other.
+            - Never claim a record is already saved; tell them to tap Approve below.
+            - Keep replies concise, scannable, and grounded only in the provided snapshot (no filler).
+            """.trimIndent()
         )
     }
 
-    private val fallbackModel: GenerativeModel by lazy {
+    // Fast, low-cost model for everyday chat and quick expense commands.
+    private val fastChatModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = FALLBACK_MODEL,
+            modelName = FAST_CHAT_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = this@GeminiAiService.responseSchema
@@ -143,23 +133,28 @@ class GeminiAiService {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
             },
-            systemInstruction = content {
-                text(
-                    """
-                    You are Cashero Intelligence, the warm, sharp financial assistant inside Cashero AI.
-                    Always respond strictly in the required JSON schema.
-                    Rules:
-                    - Casual greetings ("hi", "hello", "hey"): greet warmly, share 1 concise live insight from the user's real numbers (spending, budget remaining, top category, or goal progress), and suggest 2-3 quick things they can ask.
-                    - Natural language parsing: understand shorthand like "coffee 4.50", "paid 25 for uber yesterday", "lunch split 3 ways 90 total" (compute user's share: 30), "cap food at 400", "save 50 for laptop", "got paid 1200 client design", and relative dates ("today", "yesterday", "2 days ago").
-                    - Whenever the user asks to log an expense, record income, set monthly budget, set category budget limit, create a goal, or add to a goal, set hasAction=true and populate action with exact minor units (x100 for 2-decimal currencies, x1 for JPY).
-                    - Infer the closest category label from: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other.
-                    - Never claim a record is already saved; tell them to tap Approve below.
-                    - Keep replies concise, crisp, and grounded only in the provided snapshot (no filler).
-                    """.trimIndent()
-                )
-            }
+            systemInstruction = chatSystemInstruction,
         )
     }
+
+    // Stronger model reserved for complex multi-step planning, tax, debt, and comparisons.
+    private val complexChatModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = COMPLEX_MODEL,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = this@GeminiAiService.responseSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+            systemInstruction = chatSystemInstruction,
+        )
+    }
+
+    fun isComplexPrompt(userMessage: String): Boolean =
+        userMessage.length > 180 || COMPLEX_PROMPT_REGEX.containsMatchIn(userMessage)
 
     suspend fun chat(
         userMessage: String,
@@ -171,33 +166,39 @@ class GeminiAiService {
     ): GeminiChatResult {
         val promptText = buildPrompt(userMessage, history, workspace, settings, activeMonthKey)
         val requestContent = content { text(promptText) }
+        val useComplex = isComplexPrompt(userMessage)
+        val primary = if (useComplex) complexChatModel else fastChatModel
+        val primaryName = if (useComplex) COMPLEX_MODEL else FAST_CHAT_MODEL
+        val primaryTimeout = if (useComplex) COMPLEX_TIMEOUT_MS else FAST_TIMEOUT_MS
+        val fallback = if (useComplex) fastChatModel else complexChatModel
+        val fallbackName = if (useComplex) FAST_CHAT_MODEL else COMPLEX_MODEL
 
         return try {
-            val raw = streamModel(primaryModel, requestContent, PRIMARY_TIMEOUT_MS, onPartialText)
-            parseEnvelope(raw, settings.currency, PRIMARY_MODEL)
+            val raw = streamModel(primary, requestContent, primaryTimeout, onPartialText)
+            parseEnvelope(raw, primaryName)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; failing over to $FALLBACK_MODEL", e)
-            val raw = streamModel(fallbackModel, requestContent, FALLBACK_TIMEOUT_MS, onPartialText)
-            parseEnvelope(raw, settings.currency, FALLBACK_MODEL)
+            Log.w(TAG, "$primaryName timed out; failing over to $fallbackName", e)
+            val raw = streamModel(fallback, requestContent, FALLBACK_TIMEOUT_MS, onPartialText)
+            parseEnvelope(raw, fallbackName)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!shouldFailover(e)) {
-                Log.e(TAG, "Non-transient Gemini error", e)
+                Log.e(TAG, "Non-transient Gemini error [${e::class.java.simpleName}]: ${e.message}", e)
                 throw e
             }
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model hit transient error (${e.message}); failing over to $FALLBACK_MODEL", e)
-            val raw = streamModel(fallbackModel, requestContent, FALLBACK_TIMEOUT_MS, onPartialText)
-            parseEnvelope(raw, settings.currency, FALLBACK_MODEL)
+            Log.w(TAG, "$primaryName failed [${e::class.java.simpleName}: ${e.message}]; failing over to $fallbackName", e)
+            val raw = streamModel(fallback, requestContent, FALLBACK_TIMEOUT_MS, onPartialText)
+            parseEnvelope(raw, fallbackName)
         }
     }
 
     private val receiptSchema = Schema.obj(
-        mapOf(
+        properties = mapOf(
             "merchant" to Schema.string("Store, restaurant, or vendor name."),
-            "amountMinor" to Schema.long("Final total paid in minor units (x100 for USD/EUR/GBP/INR/etc., x1 for JPY)."),
+            "amountMinor" to Schema.integer("Final total paid in minor units (x100 for USD/EUR/GBP/INR/etc., x1 for JPY)."),
             "currency" to Schema.string("3-letter currency code such as USD, EUR, GBP, NGN, INR, JPY."),
             "date" to Schema.string("ISO date YYYY-MM-DD from the receipt, or today if unreadable."),
             "category" to Schema.string("Exact category label: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other."),
@@ -208,11 +209,11 @@ class GeminiAiService {
 
     private val receiptPrimaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = PRIMARY_MODEL,
+            modelName = COMPLEX_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = receiptSchema
-                maxOutputTokens = 2048
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
             },
         )
@@ -220,11 +221,11 @@ class GeminiAiService {
 
     private val receiptFallbackModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = FALLBACK_MODEL,
+            modelName = FAST_CHAT_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = receiptSchema
-                maxOutputTokens = 2048
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             },
         )
@@ -242,7 +243,7 @@ class GeminiAiService {
             )
         }
         val raw = try {
-            streamModel(receiptPrimaryModel, input, PRIMARY_TIMEOUT_MS, null)
+            streamModel(receiptPrimaryModel, input, COMPLEX_TIMEOUT_MS, null)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             streamModel(receiptFallbackModel, input, FALLBACK_TIMEOUT_MS, null)
@@ -297,35 +298,46 @@ class GeminiAiService {
 
     private fun shouldFailover(error: Exception): Boolean {
         if (error is RequestTimeoutException || error is QuotaExceededException) return true
+        // Retry once on the alternate model for malformed JSON or SDK unknown-response hiccups.
+        if (error is SerializationException || error is UnknownException) {
+            val msg = error.message.orEmpty().lowercase()
+            val causeMsg = error.cause?.message.orEmpty().lowercase()
+            if ("app check" in msg || "app check" in causeMsg ||
+                NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(causeMsg)
+            ) {
+                return false
+            }
+            return true
+        }
         if (error is ServerException) {
             val msg = error.message.orEmpty().lowercase()
-            if (NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
+            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
             if (TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return true
             return TRANSIENT_SERVER_ERROR_PHRASES.any { it in msg }
         }
         val msg = error.message.orEmpty().lowercase()
-        if (NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
+        if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
         return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)
     }
 
-    private fun parseEnvelope(raw: String, currency: String, modelUsed: String): GeminiChatResult {
+    internal fun parseEnvelope(raw: String, modelUsed: String): GeminiChatResult {
         if (raw.isBlank()) {
-            throw IllegalStateException("Gemini returned an empty response. Please try again.")
+            throw IllegalStateException("AI returned an empty response. Please try again.")
         }
         val envelope = json.decodeFromString<GeminiChatEnvelope>(raw)
-        val validAction = if (envelope.hasAction && envelope.action != null && envelope.action.amountMinor > 0L) {
-            val a = envelope.action
-            val allowedTypes = setOf("expense", "income", "budget", "category-budget", "goal", "goal-contribution")
-            if (a.type in allowedTypes) {
-                PendingAssistantAction(
-                    type = a.type,
-                    amountMinor = a.amountMinor,
-                    description = a.description.trim(),
-                    category = ExpenseCategory.fromLabel(a.category).label,
-                    date = if (MoneyUtils.isValidIsoDate(a.date)) a.date else MoneyUtils.todayIso(),
-                    goalName = a.goalName.trim(),
-                )
-            } else null
+        val allowedTypes = setOf("expense", "income", "budget", "category-budget", "goal", "goal-contribution")
+        val type = envelope.actionType?.trim().orEmpty()
+        val amount = envelope.amountMinor ?: 0L
+        val validAction = if (envelope.hasAction && amount > 0L && type in allowedTypes) {
+            PendingAssistantAction(
+                type = type,
+                amountMinor = amount,
+                description = envelope.description.orEmpty().trim(),
+                category = ExpenseCategory.fromLabel(envelope.category).label,
+                date = envelope.date?.takeIf { MoneyUtils.isValidIsoDate(it) } ?: MoneyUtils.todayIso(),
+                goalName = envelope.goalName.orEmpty().trim(),
+            )
         } else null
         return GeminiChatResult(
             replyText = envelope.reply.trim(),

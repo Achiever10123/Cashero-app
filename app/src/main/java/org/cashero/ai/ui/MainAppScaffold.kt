@@ -1,19 +1,26 @@
 package org.cashero.ai.ui
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,12 +60,15 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
@@ -81,16 +91,26 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -99,12 +119,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.cashero.ai.data.AppUpdateManager
 import org.cashero.ai.data.FeedbackEffect
 import org.cashero.ai.data.NotificationHelper
+import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.PdfExportUtils
 import org.cashero.ai.ui.components.LocalFeedback
 import org.cashero.ai.ui.components.LocalPrivacyMode
+import org.cashero.ai.ui.screens.AdminPanelScreen
 import org.cashero.ai.ui.screens.BudgetAlertsScreen
 import org.cashero.ai.ui.screens.DashboardScreen
 import org.cashero.ai.ui.screens.DebtPlannerScreen
@@ -150,10 +174,14 @@ fun MainAppScaffold(
     viewModel: CasheroViewModel,
     launchAction: String? = null,
     onLaunchActionHandled: () -> Unit = {},
+    onRequestSignIn: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val stateHolder = rememberSaveableStateHolder()
+    val backdropLayer = rememberGraphicsLayer()
+    var scaffoldOrigin by remember { mutableStateOf(Offset.Zero) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeSubDest by remember { mutableStateOf<SubDestination?>(null) }
     var showQuickAdd by remember { mutableStateOf(false) }
@@ -161,6 +189,20 @@ fun MainAppScaffold(
     var showNotifs by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<Expense?>(null) }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val adminFeedback by viewModel.adminFeedback.collectAsStateWithLifecycle()
+    val adminAnalytics by viewModel.adminAnalytics.collectAsStateWithLifecycle()
+    val adminLoading by viewModel.adminLoading.collectAsStateWithLifecycle()
+    val adminError by viewModel.adminError.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
+    val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(activeSubDest, state.isAdmin) {
+        if (activeSubDest == SubDestination.ADMIN_PANEL && !state.isAdmin) {
+            activeSubDest = null
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
@@ -314,7 +356,7 @@ fun MainAppScaffold(
         activeSubDest = null
     }
 
-    val topTitle = activeSubDest?.title ?: when (selectedTab) {
+    val topTitle = activeSubDest?.takeUnless { it == SubDestination.ADMIN_PANEL && !state.isAdmin }?.title ?: when (selectedTab) {
         0 -> "Dashboard"
         1 -> "History"
         2 -> "Insights"
@@ -353,7 +395,21 @@ fun MainAppScaffold(
 
             Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                 Scaffold(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            scaffoldOrigin = coords.positionInRoot()
+                        }
+                        .drawWithContent {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                backdropLayer.record {
+                                    this@drawWithContent.drawContent()
+                                }
+                                drawLayer(backdropLayer)
+                            } else {
+                                drawContent()
+                            }
+                        },
                     containerColor = CasheroTheme.colors.bg,
                     contentWindowInsets = WindowInsets.systemBars,
                     snackbarHost = {
@@ -464,7 +520,7 @@ fun MainAppScaffold(
                                         Icon(Icons.Rounded.Science, contentDescription = null, tint = CasheroTheme.colors.yellow, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            "Demo mode — sample data only",
+                                            "Demo mode: sample data only",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = CasheroTheme.colors.textPrimary,
                                         )
@@ -477,7 +533,32 @@ fun MainAppScaffold(
                         }
 
                         Box(modifier = Modifier.weight(1f)) {
-                            val sub = activeSubDest
+                            val visibleSub = activeSubDest?.takeUnless { it == SubDestination.ADMIN_PANEL && !state.isAdmin }
+                            val navKey = if (visibleSub != null) 100 + visibleSub.ordinal else selectedTab
+                            AnimatedContent(
+                                targetState = Pair(visibleSub, selectedTab),
+                                contentKey = { (s, t) -> if (s != null) "sub_${s.name}" else "tab_$t" },
+                                transitionSpec = {
+                                    val fromSub = initialState.first != null
+                                    val toSub = targetState.first != null
+                                    when {
+                                        !fromSub && toSub -> {
+                                            (slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(140)))
+                                                .togetherWith(slideOutHorizontally(tween(140)) { -it / 10 } + fadeOut(tween(110)))
+                                        }
+                                        fromSub && !toSub -> {
+                                            (slideInHorizontally(tween(160, easing = FastOutSlowInEasing)) { -it / 8 } + fadeIn(tween(130)))
+                                                .togetherWith(slideOutHorizontally(tween(150)) { it / 6 } + fadeOut(tween(110)))
+                                        }
+                                        else -> {
+                                            val dir = if (targetState.second >= initialState.second) 1 else -1
+                                            (slideInHorizontally(tween(140, easing = FastOutSlowInEasing)) { dir * (it / 14) } + fadeIn(tween(120)))
+                                                .togetherWith(slideOutHorizontally(tween(110)) { -dir * (it / 18) } + fadeOut(tween(90)))
+                                        }
+                                    }
+                                },
+                                label = "main_nav_transition_${navKey}",
+                            ) { (sub, tab) ->
                             if (sub != null) {
                                 when (sub) {
                                     SubDestination.BUDGET_ALERTS -> BudgetAlertsScreen(
@@ -588,89 +669,138 @@ fun MainAppScaffold(
                                                 signOutOfFirebase(context)
                                             }
                                         },
+                                        onRequestSignIn = onRequestSignIn,
+                                        isCheckingUpdates = isCheckingUpdates,
+                                        updateStatusMessage = updateStatusMessage,
+                                        onSetAutoUpdateEnabled = { viewModel.setAutoUpdateEnabled(it) },
+                                        onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                                     )
-                                    SubDestination.HELP -> HelpScreen()
+                                    SubDestination.HELP -> HelpScreen(
+                                        isGuest = state.isGuest,
+                                        onRequestSignIn = onRequestSignIn,
+                                        onSubmitFeedback = { cat, subj, msg ->
+                                            viewModel.submitFeedback(cat, subj, msg)
+                                        },
+                                    )
+                                    SubDestination.ADMIN_PANEL -> if (state.isAdmin) {
+                                        AdminPanelScreen(
+                                            isAuthorizedAdmin = true,
+                                            feedbackItems = adminFeedback,
+                                            analyticsEvents = adminAnalytics,
+                                            isLoading = adminLoading,
+                                            errorMessage = adminError,
+                                            onUpdateFeedbackStatus = { id, status, reply ->
+                                                viewModel.updateFeedbackStatus(id, status, reply)
+                                            },
+                                            onDeleteFeedback = { id ->
+                                                viewModel.deleteFeedback(id)
+                                            },
+                                            onRefresh = { viewModel.refreshAdminData() },
+                                        )
+                                    }
                                 }
                             } else {
-                                when (selectedTab) {
-                                    0 -> DashboardScreen(
-                                        state = state,
-                                        onSelectMonth = { viewModel.selectMonth(it) },
-                                        onDismissQuote = { viewModel.dismissDailyQuote() },
-                                        onRefreshQuote = { viewModel.refreshDailyQuote() },
-                                        onOpenQuickAdd = {
-                                            startQuickAddWithScan = false
-                                            showQuickAdd = true
-                                        },
-                                        onViewHistory = { selectedTab = 1 },
-                                        onOpenIntel = { selectedTab = 3 },
-                                        onEditExpense = { editingExpense = it },
-                                        onSettleSplit = { viewModel.settleSplit(it) },
-                                    )
-                                    1 -> HistoryScreen(
-                                        state = state,
-                                        onUpdateFilters = { viewModel.updateHistoryFilters(it) },
-                                        onDeleteExpense = { viewModel.deleteExpense(it) },
-                                        onEditExpense = { editingExpense = it },
-                                        onExportCsv = { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") },
-                                        onImportCsv = { csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*")) }
-                                    )
-                                    2 -> InsightsScreen(
-                                        state = state,
-                                        onSelectMonth = { viewModel.selectMonth(it) },
-                                        onSelectYear = { viewModel.selectYear(it) },
-                                        onExportMonthlyPdf = {
-                                            runCatching {
-                                                PdfExportUtils.generateMonthlySummaryPdf(
-                                                    context = context,
-                                                    workspace = state.workspace,
-                                                    settings = state.settings,
-                                                    monthKey = state.activeMonthKey,
-                                                )
-                                            }.onSuccess { file ->
-                                                sharePdfFile(file)
-                                            }.onFailure {
-                                                viewModel.notifyUser("Failed to export monthly PDF report.")
+                                stateHolder.SaveableStateProvider(key = "tab_$tab") {
+                                    when (tab) {
+                                        0 -> DashboardScreen(
+                                            state = state,
+                                            onSelectMonth = { viewModel.selectMonth(it) },
+                                            onDismissQuote = { viewModel.dismissDailyQuote() },
+                                            onRefreshQuote = { viewModel.refreshDailyQuote() },
+                                            onOpenQuickAdd = {
+                                                startQuickAddWithScan = false
+                                                showQuickAdd = true
+                                            },
+                                            onViewHistory = {
+                                                selectedTab = 1
+                                                viewModel.trackEvent("tab_view", screen = "history")
+                                            },
+                                            onOpenIntel = {
+                                                selectedTab = 3
+                                                viewModel.trackEvent("tab_view", screen = "intelligence")
+                                            },
+                                            onEditExpense = { editingExpense = it },
+                                            onSettleSplit = { viewModel.settleSplit(it) },
+                                        )
+                                        1 -> HistoryScreen(
+                                            state = state,
+                                            onUpdateFilters = { viewModel.updateHistoryFilters(it) },
+                                            onDeleteExpense = { viewModel.deleteExpense(it) },
+                                            onEditExpense = { editingExpense = it },
+                                            onExportCsv = { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") },
+                                            onImportCsv = { csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*")) }
+                                        )
+                                        2 -> InsightsScreen(
+                                            state = state,
+                                            onSelectMonth = { viewModel.selectMonth(it) },
+                                            onSelectYear = { viewModel.selectYear(it) },
+                                            onExportMonthlyPdf = {
+                                                runCatching {
+                                                    PdfExportUtils.generateMonthlySummaryPdf(
+                                                        context = context,
+                                                        workspace = state.workspace,
+                                                        settings = state.settings,
+                                                        monthKey = state.activeMonthKey,
+                                                    )
+                                                }.onSuccess { file ->
+                                                    viewModel.trackEvent("pdf_exported", screen = "insights")
+                                                    sharePdfFile(file)
+                                                }.onFailure {
+                                                    viewModel.notifyUser("Failed to export monthly PDF report.")
+                                                }
+                                            },
+                                        )
+                                        3 -> IntelligenceScreen(
+                                            state = state,
+                                            onSendMessage = { viewModel.sendAssistantMessage(it) },
+                                            onApplyAction = { viewModel.applyAssistantAction(it) },
+                                            onDismissAction = { viewModel.dismissAssistantAction(it) },
+                                            onRunAnalysis = { viewModel.runLocalAnalysis() },
+                                            onRunCheckin = { viewModel.runWeeklyCheckin() },
+                                            onClearChat = { viewModel.clearAssistantChat() },
+                                            onRetryAi = { viewModel.retryLastAiMessage() },
+                                            onDismissAiError = { viewModel.dismissAiError() },
+                                            onCopied = { viewModel.notifyUser(it) },
+                                        )
+                                        4 -> MoreHubScreen(
+                                            state = state,
+                                            onOpen = { dest ->
+                                                viewModel.feedbackEngine.play(FeedbackEffect.TAP)
+                                                activeSubDest = dest
+                                                viewModel.trackEvent("feature_open", screen = dest.name.lowercase())
+                                                if (dest == SubDestination.ADMIN_PANEL) {
+                                                    viewModel.refreshAdminData()
+                                                }
                                             }
-                                        },
-                                    )
-                                    3 -> IntelligenceScreen(
-                                        state = state,
-                                        onSendMessage = { viewModel.sendAssistantMessage(it) },
-                                        onApplyAction = { viewModel.applyAssistantAction(it) },
-                                        onDismissAction = { viewModel.dismissAssistantAction(it) },
-                                        onRunAnalysis = { viewModel.runLocalAnalysis() },
-                                        onRunCheckin = { viewModel.runWeeklyCheckin() },
-                                        onClearChat = { viewModel.clearAssistantChat() },
-                                        onRetryAi = { viewModel.retryLastAiMessage() },
-                                        onDismissAiError = { viewModel.dismissAiError() },
-                                        onCopied = { viewModel.notifyUser(it) },
-                                    )
-                                    4 -> MoreHubScreen(
-                                        state = state,
-                                        onOpen = { activeSubDest = it }
-                                    )
+                                        )
+                                    }
                                 }
+                            }
                             }
                         }
                     }
                 }
 
-                // Floating transparent bottom navigation bar with sliding pill indicator
+                // Floating liquid glass bottom navigation bar with true backdrop blur
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !useRail && !imeOpen,
-                    enter = slideInVertically { it } + fadeIn(),
-                    exit = slideOutVertically { it } + fadeOut(),
+                    enter = slideInVertically(animationSpec = tween(140)) { it } + fadeIn(tween(120)),
+                    exit = slideOutVertically(animationSpec = tween(120)) { it } + fadeOut(tween(100)),
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
                     SlidingPillBottomBar(
                         tabs = NAV_TABS,
                         selectedIndex = selectedTab,
                         isSubScreen = activeSubDest != null,
+                        backdropLayer = backdropLayer,
+                        scaffoldOrigin = scaffoldOrigin,
                         onSelect = { idx ->
                             viewModel.feedbackEngine.play(FeedbackEffect.TAP)
-                            selectedTab = idx
-                            activeSubDest = null
+                            if (selectedTab != idx || activeSubDest != null) {
+                                selectedTab = idx
+                                activeSubDest = null
+                                viewModel.trackEvent("tab_view", screen = NAV_TABS[idx].label.lowercase())
+                            }
                         },
                         modifier = Modifier
                             .navigationBarsPadding()
@@ -768,6 +898,243 @@ fun MainAppScaffold(
             }
         }
     }
+
+    availableUpdate?.let { update ->
+        var awaitingInstallPermission by remember(update.latestTag) { mutableStateOf(false) }
+
+        fun launchApkInstaller(apkPath: String) {
+            val file = File(apkPath)
+            if (!file.exists()) {
+                viewModel.notifyUser("Downloaded APK not found. Please retry.")
+                viewModel.cancelUpdateDownload()
+                return
+            }
+            if (!AppUpdateManager.canInstallPackages(context)) {
+                awaitingInstallPermission = true
+                runCatching {
+                    context.startActivity(AppUpdateManager.buildInstallUnknownAppsIntent(context))
+                }.onFailure {
+                    viewModel.notifyUser("Enable 'Install unknown apps' for Cashero AI in Settings.")
+                }
+                return
+            }
+            awaitingInstallPermission = false
+            runCatching {
+                context.startActivity(AppUpdateManager.buildInstallApkIntent(context, file))
+            }.onFailure {
+                viewModel.notifyUser("Unable to launch Android installer.")
+            }
+        }
+
+        // Automatically trigger the installer once download finishes.
+        LaunchedEffect(updateDownloadState) {
+            val ready = updateDownloadState as? UpdateDownloadState.ReadyToInstall ?: return@LaunchedEffect
+            if (AppUpdateManager.canInstallPackages(context)) {
+                launchApkInstaller(ready.apkPath)
+            } else {
+                awaitingInstallPermission = true
+            }
+        }
+
+        val isDownloading = updateDownloadState is UpdateDownloadState.Downloading
+        AlertDialog(
+            onDismissRequest = { if (!isDownloading) viewModel.dismissUpdateDialog() },
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Column {
+                    Text(
+                        text = when (updateDownloadState) {
+                            is UpdateDownloadState.Downloading -> "Downloading Update"
+                            is UpdateDownloadState.ReadyToInstall -> "Ready to Install"
+                            is UpdateDownloadState.Error -> "Update Failed"
+                            UpdateDownloadState.Idle -> "Update Available"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    val sizeLabel = AppUpdateManager.formatBytes(update.apkSizeBytes)
+                    Text(
+                        text = if (sizeLabel.isNotBlank()) "${update.latestTag} ($sizeLabel)" else update.latestTag,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CasheroTheme.colors.accent,
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when (val dl = updateDownloadState) {
+                        is UpdateDownloadState.Idle -> {
+                            Text(
+                                text = update.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            if (update.releaseNotes.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CasheroTheme.colors.cardAlt,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = update.releaseNotes.take(450),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CasheroTheme.colors.textSecondary,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Downloads the signed APK directly from GitHub, verifies its checksum if available, and starts Android's installer.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CasheroTheme.colors.textMuted,
+                            )
+                        }
+                        is UpdateDownloadState.Downloading -> {
+                            if (dl.verifying) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    text = "Verifying SHA-256 checksum...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CasheroTheme.colors.textSecondary,
+                                )
+                            } else {
+                                if (dl.totalBytes > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { dl.progress },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    val pct = (dl.progress * 100f).toInt().coerceIn(0, 100)
+                                    Text(
+                                        text = "$pct%  (${AppUpdateManager.formatBytes(dl.downloadedBytes)} / ${AppUpdateManager.formatBytes(dl.totalBytes)})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CasheroTheme.colors.textSecondary,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        text = "Downloaded ${AppUpdateManager.formatBytes(dl.downloadedBytes)}...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CasheroTheme.colors.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        is UpdateDownloadState.ReadyToInstall -> {
+                            Text(
+                                text = if (awaitingInstallPermission && !AppUpdateManager.canInstallPackages(context)) {
+                                    "Allow 'Install unknown apps' for Cashero AI, then return and tap Install Now."
+                                } else {
+                                    "Update downloaded and verified. Tap Install Now if the Android installer did not open automatically."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textSecondary,
+                            )
+                        }
+                        is UpdateDownloadState.Error -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CasheroTheme.colors.red.copy(alpha = 0.12f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = dl.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CasheroTheme.colors.red,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                when (val dl = updateDownloadState) {
+                    is UpdateDownloadState.Idle -> {
+                        Button(
+                            onClick = {
+                                if (update.apkDownloadUrl != null) {
+                                    viewModel.startInAppUpdate(update)
+                                } else {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releasePageUrl)))
+                                    }.onFailure {
+                                        viewModel.notifyUser("Could not open release page.")
+                                    }
+                                    viewModel.dismissUpdateDialog()
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("update_download_btn"),
+                        ) {
+                            Text(if (update.apkDownloadUrl != null) "Download & Install" else "Open Release")
+                        }
+                    }
+                    is UpdateDownloadState.Downloading -> {
+                        TextButton(
+                            onClick = { viewModel.cancelUpdateDownload() },
+                            modifier = Modifier.testTag("update_cancel_btn"),
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                    is UpdateDownloadState.ReadyToInstall -> {
+                        Button(
+                            onClick = { launchApkInstaller(dl.apkPath) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("update_install_now_btn"),
+                        ) {
+                            Text(
+                                if (awaitingInstallPermission && !AppUpdateManager.canInstallPackages(context))
+                                    "Allow & Install"
+                                else
+                                    "Install Now"
+                            )
+                        }
+                    }
+                    is UpdateDownloadState.Error -> {
+                        Button(
+                            onClick = { viewModel.startInAppUpdate(update) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("update_retry_btn"),
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                when (updateDownloadState) {
+                    is UpdateDownloadState.Downloading -> Unit
+                    is UpdateDownloadState.Error -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releasePageUrl)))
+                                    }
+                                },
+                            ) { Text("Browser") }
+                            TextButton(onClick = { viewModel.dismissUpdateDialog() }) { Text("Close") }
+                        }
+                    }
+                    else -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = { viewModel.keepCurrentVersion(update.latestTag) },
+                                modifier = Modifier.testTag("update_keep_old_btn"),
+                            ) {
+                                Text("Keep Old")
+                            }
+                            TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                                Text("Later")
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
     }
 }
 
@@ -776,78 +1143,102 @@ private fun SlidingPillBottomBar(
     tabs: List<NavTab>,
     selectedIndex: Int,
     isSubScreen: Boolean,
+    backdropLayer: GraphicsLayer,
+    scaffoldOrigin: Offset,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = CasheroTheme.colors
+    var barOrigin by remember { mutableStateOf(Offset.Zero) }
+
     val glassBorderBrush = Brush.linearGradient(
         colors = if (colors.isDark) {
             listOf(
-                Color.White.copy(alpha = 0.24f),
-                colors.accent.copy(alpha = 0.20f),
-                Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.34f),
+                colors.accent.copy(alpha = 0.28f),
+                Color.White.copy(alpha = 0.12f),
             )
         } else {
             listOf(
-                Color.White.copy(alpha = 0.85f),
-                colors.accent.copy(alpha = 0.22f),
-                Color.Black.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.92f),
+                colors.accent.copy(alpha = 0.26f),
+                Color.Black.copy(alpha = 0.10f),
             )
         }
     )
-    val glassFillBrush = Brush.verticalGradient(
+    val glassTintBrush = Brush.verticalGradient(
         colors = if (colors.isDark) {
             listOf(
-                colors.card.copy(alpha = 0.62f),
-                colors.bg.copy(alpha = 0.44f),
+                colors.card.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.44f else 0.78f),
+                colors.bg.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.30f else 0.68f),
             )
         } else {
             listOf(
-                Color.White.copy(alpha = 0.72f),
-                colors.card.copy(alpha = 0.48f),
+                Color.White.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.48f else 0.82f),
+                colors.card.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.34f else 0.72f),
             )
         }
     )
-    val backdropBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.blur(radius = 22.dp)
-    } else {
-        Modifier
-    }
 
-    // Floating frosted glassmorphism container with blurred inner sheen layer & sharp icons
+    // Floating liquid glass pill container with real-time blurred backdrop content
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .height(66.dp)
+            .onGloballyPositioned { coords ->
+                barOrigin = coords.positionInRoot()
+            }
             .shadow(
-                elevation = if (colors.isDark) 18.dp else 12.dp,
+                elevation = if (colors.isDark) 20.dp else 14.dp,
                 shape = CircleShape,
-                ambientColor = if (colors.isDark) Color.Black.copy(alpha = 0.55f) else colors.accent.copy(alpha = 0.14f),
-                spotColor = if (colors.isDark) colors.accent.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.18f),
+                ambientColor = if (colors.isDark) Color.Black.copy(alpha = 0.58f) else colors.accent.copy(alpha = 0.16f),
+                spotColor = if (colors.isDark) colors.accent.copy(alpha = 0.26f) else Color.Black.copy(alpha = 0.20f),
             ),
         shape = CircleShape,
         color = Color.Transparent,
-        border = BorderStroke(1.dp, glassBorderBrush),
+        border = BorderStroke(1.25.dp, glassBorderBrush),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
     ) {
         Box(modifier = Modifier.fillMaxSize().clip(CircleShape)) {
-            // Frosted translucent glass backdrop layer (blurred separately so icons/text stay crisp)
+            // Real-time blurred snapshot of content scrolling behind the floating bar (Android 12+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            clip = true
+                            renderEffect = BlurEffect(
+                                radiusX = 24f,
+                                radiusY = 24f,
+                                edgeTreatment = TileMode.Mirror,
+                            )
+                        }
+                        .drawWithContent {
+                            val dx = -(barOrigin.x - scaffoldOrigin.x)
+                            val dy = -(barOrigin.y - scaffoldOrigin.y)
+                            drawContext.canvas.save()
+                            drawContext.canvas.translate(dx, dy)
+                            drawLayer(backdropLayer)
+                            drawContext.canvas.restore()
+                        }
+                )
+            }
+            // Translucent liquid glass tint overlay
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(backdropBlurModifier)
-                    .background(glassFillBrush)
+                    .background(glassTintBrush)
             )
-            // Subtle top specular highlight band for authentic glass refraction
+            // Specular top refraction sheen + subtle bottom inner edge
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(24.dp)
+                    .height(22.dp)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = if (colors.isDark) 0.10f else 0.40f),
+                                Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.52f),
                                 Color.Transparent,
                             )
                         )
@@ -859,21 +1250,26 @@ private fun SlidingPillBottomBar(
                     .fillMaxSize()
                     .padding(4.dp)
             ) {
+                val density = LocalDensity.current
                 val tabWidth = maxWidth / tabs.size
-                val indicatorOffset by animateDpAsState(
-                    targetValue = tabWidth * selectedIndex,
+                val tabWidthPx = with(density) { tabWidth.toPx() }
+                // GPU-only float animation avoids measure/layout passes on every frame.
+                val pillProgress by animateFloatAsState(
+                    targetValue = selectedIndex.toFloat(),
                     animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessMediumLow
+                        dampingRatio = 0.80f,
+                        stiffness = Spring.StiffnessMedium
                     ),
-                    label = "nav_pill_offset"
+                    label = "nav_pill_progress"
                 )
 
-                // Sliding glass pill indicator
+                // Crisp liquid-glass sliding pill indicator
                 if (!isSubScreen) {
                     Box(
                         modifier = Modifier
-                            .offset(x = indicatorOffset)
+                            .graphicsLayer {
+                                translationX = pillProgress * tabWidthPx
+                            }
                             .width(tabWidth)
                             .fillMaxHeight()
                             .clip(CircleShape)
@@ -881,12 +1277,12 @@ private fun SlidingPillBottomBar(
                                 Brush.verticalGradient(
                                     colors = if (colors.isDark) {
                                         listOf(
-                                            colors.accent.copy(alpha = 0.34f),
+                                            colors.accent.copy(alpha = 0.36f),
                                             colors.accent.copy(alpha = 0.18f),
                                         )
                                     } else {
                                         listOf(
-                                            colors.accent.copy(alpha = 0.24f),
+                                            colors.accent.copy(alpha = 0.26f),
                                             colors.accent.copy(alpha = 0.12f),
                                         )
                                     }
@@ -900,7 +1296,13 @@ private fun SlidingPillBottomBar(
                     val selected = idx == selectedIndex && !isSubScreen
                     val contentColor by animateColorAsState(
                         targetValue = if (selected) colors.accent else colors.textSecondary,
+                        animationSpec = tween(durationMillis = 80),
                         label = "nav_tab_color_$idx"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.12f else 1.0f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessHigh),
+                        label = "nav_tab_scale_$idx"
                     )
                     Column(
                         modifier = Modifier
@@ -921,7 +1323,12 @@ private fun SlidingPillBottomBar(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
                             tint = contentColor,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier
+                                .size(21.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(

@@ -3,10 +3,17 @@ package org.cashero.ai.ui.screens
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,22 +49,26 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.launch
 import org.cashero.ai.ui.components.CasheroCard
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
@@ -65,22 +76,38 @@ import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 @Composable
 fun PinLockScreen(
     biometricEnabled: Boolean = true,
-    onUnlock: (String) -> Boolean,
+    onUnlock: suspend (String) -> Boolean,
     onBiometricSuccess: () -> Unit = {},
     onRecoverWithPhrase: (String) -> Boolean,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val feedback = org.cashero.ai.ui.components.LocalFeedback.current
     var pin by remember { mutableStateOf("") }
+    var isVerifying by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var recoveryMode by remember { mutableStateOf(false) }
     var phraseInput by remember { mutableStateOf("") }
     var shuffled by remember { mutableStateOf(false) }
-    var digits by remember(shuffled) {
-        mutableStateOf(
-            if (shuffled) (0..9).map { it.toString() }.shuffled()
-            else listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
-        )
+    var failedAttempts by remember { mutableIntStateOf(0) }
+    var lockoutUntilMs by remember { mutableLongStateOf(0L) }
+    var lockoutSecondsLeft by remember { mutableIntStateOf(0) }
+    val shakeOffset = remember { Animatable(0f) }
+    val digits = remember(shuffled) {
+        if (shuffled) (0..9).map { it.toString() }.shuffled()
+        else listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+    }
+
+    LaunchedEffect(lockoutUntilMs) {
+        while (lockoutUntilMs > System.currentTimeMillis()) {
+            lockoutSecondsLeft = (((lockoutUntilMs - System.currentTimeMillis()) + 999L) / 1000L).toInt()
+            delay(250L)
+        }
+        lockoutSecondsLeft = 0
+        if (lockoutUntilMs > 0L) {
+            error = null
+            lockoutUntilMs = 0L
+        }
     }
 
     val canUseBiometric = remember(context, biometricEnabled) {
@@ -129,18 +156,35 @@ fun PinLockScreen(
     }
 
     fun appendDigit(d: String) {
-        if (pin.length >= 4) return
+        if (pin.length >= 4 || isVerifying || lockoutSecondsLeft > 0) return
         feedback.play(org.cashero.ai.data.FeedbackEffect.TAP)
         error = null
         val next = pin + d
         pin = next
         if (next.length == 4) {
-            if (!onUnlock(next)) {
-                feedback.play(org.cashero.ai.data.FeedbackEffect.ERROR)
-                error = "Incorrect PIN. Try again."
-                pin = ""
-            } else {
-                feedback.play(org.cashero.ai.data.FeedbackEffect.SUCCESS)
+            isVerifying = true
+            scope.launch {
+                val ok = onUnlock(next)
+                isVerifying = false
+                if (!ok) {
+                    failedAttempts += 1
+                    feedback.play(org.cashero.ai.data.FeedbackEffect.ERROR)
+                    if (failedAttempts >= 5) {
+                        lockoutUntilMs = System.currentTimeMillis() + 15_000L
+                        failedAttempts = 0
+                        error = "Too many attempts. Wait 15s."
+                    } else {
+                        error = "Incorrect PIN. Try again."
+                    }
+                    pin = ""
+                    shakeOffset.snapTo(0f)
+                    for (target in listOf(18f, -18f, 12f, -12f, 6f, -6f, 0f)) {
+                        shakeOffset.animateTo(target, animationSpec = tween(durationMillis = 36))
+                    }
+                } else {
+                    failedAttempts = 0
+                    feedback.play(org.cashero.ai.data.FeedbackEffect.SUCCESS)
+                }
             }
         }
     }
@@ -179,25 +223,45 @@ fun PinLockScreen(
             Spacer(Modifier.height(22.dp))
 
             if (!recoveryMode) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.graphicsLayer { translationX = shakeOffset.value },
+                ) {
                     repeat(4) { idx ->
                         val filled = idx < pin.length
                         val dotColor by animateColorAsState(
-                            if (filled) CasheroTheme.colors.accent else CasheroTheme.colors.cardAlt,
-                            label = "pin_dot"
+                            targetValue = if (filled) CasheroTheme.colors.accent else CasheroTheme.colors.cardAlt,
+                            animationSpec = tween(durationMillis = 65),
+                            label = "pin_dot_color_$idx"
+                        )
+                        val dotScale by animateFloatAsState(
+                            targetValue = if (filled) 1.18f else 1.0f,
+                            animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessHigh),
+                            label = "pin_dot_scale_$idx"
                         )
                         Box(
                             modifier = Modifier
                                 .size(18.dp)
+                                .graphicsLayer {
+                                    scaleX = dotScale
+                                    scaleY = dotScale
+                                }
                                 .clip(CircleShape)
                                 .background(dotColor)
-                                .border(1.5.dp, if (error != null) CasheroTheme.colors.red else CasheroTheme.colors.accent, CircleShape)
+                                .border(
+                                    1.5.dp,
+                                    if (error != null) CasheroTheme.colors.red else CasheroTheme.colors.accent,
+                                    CircleShape
+                                )
                         )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Box(modifier = Modifier.height(20.dp), contentAlignment = Alignment.Center) {
-                    error?.let {
+                    val statusMsg = if (lockoutSecondsLeft > 0) {
+                        "Locked for ${lockoutSecondsLeft}s. Try again shortly."
+                    } else error
+                    statusMsg?.let {
                         Text(it, color = CasheroTheme.colors.red, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -367,14 +431,29 @@ private fun KeypadDigitButton(
     digit: String,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessHigh),
+        label = "keypad_scale_$digit"
+    )
     Surface(
         shape = CircleShape,
-        color = CasheroTheme.colors.card,
-        border = BorderStroke(1.dp, CasheroTheme.colors.border),
+        color = if (pressed) CasheroTheme.colors.accent.copy(alpha = 0.16f) else CasheroTheme.colors.card,
+        border = BorderStroke(1.dp, if (pressed) CasheroTheme.colors.accent else CasheroTheme.colors.border),
         modifier = Modifier
             .size(68.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .testTag("pin_key_$digit"),
     ) {
         Box(contentAlignment = Alignment.Center) {

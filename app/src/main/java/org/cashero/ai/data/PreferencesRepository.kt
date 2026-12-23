@@ -63,6 +63,21 @@ class PreferencesRepository(private val context: Context) {
         val DEBT_EXTRA_MINOR = longPreferencesKey("debt_extra_payment_minor")
         val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback_enabled")
+        val GUEST_MODE = booleanPreferencesKey("guest_mode_enabled")
+        val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
+    }
+
+    val guestMode: Flow<Boolean> = context.casheroDataStore.data.map { prefs ->
+        prefs[Keys.GUEST_MODE] ?: false
+    }
+
+    suspend fun setGuestMode(enabled: Boolean) {
+        context.casheroDataStore.edit { it[Keys.GUEST_MODE] = enabled }
+    }
+
+    suspend fun updatePinHash(newHash: String) {
+        context.casheroDataStore.edit { it[Keys.PIN_HASH] = newHash }
     }
 
     val settings: Flow<UserSettings> = context.casheroDataStore.data.map { prefs ->
@@ -107,6 +122,8 @@ class PreferencesRepository(private val context: Context) {
             debtExtraPaymentMinor = prefs[Keys.DEBT_EXTRA_MINOR] ?: 0L,
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
+            autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
+            dismissedUpdateTag = prefs[Keys.DISMISSED_UPDATE_TAG] ?: "",
         )
     }
 
@@ -240,6 +257,18 @@ class PreferencesRepository(private val context: Context) {
     suspend fun updateHapticFeedback(enabled: Boolean) {
         context.casheroDataStore.edit {
             it[Keys.HAPTIC_FEEDBACK] = enabled
+        }
+    }
+
+    suspend fun updateAutoUpdateEnabled(enabled: Boolean) {
+        context.casheroDataStore.edit {
+            it[Keys.AUTO_UPDATE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDismissedUpdateTag(tag: String) {
+        context.casheroDataStore.edit {
+            it[Keys.DISMISSED_UPDATE_TAG] = tag.trim()
         }
     }
 
