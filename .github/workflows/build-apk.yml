@@ -3,8 +3,7 @@ name: Build & Release Android APK
 on:
   push:
     branches:
-      - main
-      - master
+      - "**"
     tags:
       - "v*"
   workflow_dispatch:
@@ -14,7 +13,7 @@ permissions:
 
 concurrency:
   group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-apk:
@@ -23,6 +22,10 @@ jobs:
     outputs:
       version_name: ${{ steps.meta.outputs.version_name }}
       version_code: ${{ steps.meta.outputs.version_code }}
+      build_time_utc: ${{ steps.meta.outputs.build_time_utc }}
+      build_iso_utc: ${{ steps.meta.outputs.build_iso_utc }}
+      apk_sha256: ${{ steps.pack.outputs.apk_sha256 }}
+      apk_size_mb: ${{ steps.pack.outputs.apk_size_mb }}
 
     steps:
       - name: Checkout repository
@@ -40,7 +43,7 @@ jobs:
           done
           echo "All required Gradle wrapper files are present."
 
-      - name: Compute bumped app version
+      - name: Compute bumped app version and build timestamp
         id: meta
         shell: bash
         env:
@@ -49,27 +52,48 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          BASE_VERSION_NAME="$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          BASE_VERSION_CODE="$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*=\s*([0-9]+).*/\1/' | grep -E '^[0-9]+$' || true)"
-          if [ -z "$BASE_VERSION_CODE" ]; then
-            BASE_VERSION_CODE="$(grep -E 'versionCode\s*=\s*ciVersionCode\s*\?:\s*[0-9]+' app/build.gradle.kts | head -n 1 | sed -E 's/.*\?:\s*([0-9]+).*/\1/')"
-          fi
-          BASE_VERSION_NAME="${BASE_VERSION_NAME:-3.1.0}"
-          BASE_VERSION_CODE="${BASE_VERSION_CODE:-25}"
-          RUN_NUM="${RUN_NUMBER:-0}"
+          python3 - <<'PY'
+          import datetime
+          import os
+          import pathlib
+          import re
 
-          BUMPED_CODE=$((BASE_VERSION_CODE + RUN_NUM))
-          if [ "$REF_TYPE" = "tag" ]; then
-            BUMPED_NAME="${REF_NAME#v}"
-          else
-            MAJOR_MINOR="$(echo "$BASE_VERSION_NAME" | awk -F. '{print $1 "." $2}')"
-            BUMPED_NAME="${MAJOR_MINOR}.${RUN_NUM}"
-          fi
+          gradle_text = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
 
-          echo "version_name=${BUMPED_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${BUMPED_CODE}" >> "$GITHUB_OUTPUT"
-          echo "Base version: ${BASE_VERSION_NAME} (build ${BASE_VERSION_CODE})"
-          echo "Bumped APK version: ${BUMPED_NAME} (build ${BUMPED_CODE})"
+          name_match = re.search(r'versionName\s*=\s*(?:ciVersionName\s*\?:\s*)?"([^"]+)"', gradle_text)
+          code_match = re.search(r'versionCode\s*=\s*(?:ciVersionCode\s*\?:\s*)?(\d+)', gradle_text)
+
+          base_name = name_match.group(1) if name_match else "3.1.0"
+          base_code = int(code_match.group(1)) if code_match else 25
+
+          run_num_raw = os.environ.get("RUN_NUMBER", "0").strip()
+          run_num = int(run_num_raw) if run_num_raw.isdigit() else 0
+          ref_type = os.environ.get("REF_TYPE", "branch")
+          ref_name = os.environ.get("REF_NAME", "")
+
+          bumped_code = base_code + run_num
+          if ref_type == "tag" and ref_name:
+              bumped_name = ref_name[1:] if ref_name.startswith("v") else ref_name
+          else:
+              parts = base_name.split(".")
+              major = parts[0] if len(parts) > 0 and parts[0].isdigit() else "3"
+              minor = parts[1] if len(parts) > 1 and parts[1].isdigit() else "1"
+              bumped_name = f"{major}.{minor}.{run_num}"
+
+          now = datetime.datetime.now(datetime.timezone.utc)
+          build_time_utc = now.strftime("%Y-%m-%d %H:%M:%S UTC")
+          build_iso_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={bumped_name}\n")
+              out.write(f"version_code={bumped_code}\n")
+              out.write(f"build_time_utc={build_time_utc}\n")
+              out.write(f"build_iso_utc={build_iso_utc}\n")
+
+          print(f"Base version: {base_name} (build {base_code})")
+          print(f"Bumped APK version: {bumped_name} (build {bumped_code})")
+          print(f"Build time: {build_time_utc}")
+          PY
 
       - name: Restore google-services.json
         shell: bash
@@ -121,7 +145,28 @@ jobs:
           fi
 
           yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+          MISSING=()
+          [ -d "$SDK_DIR/platform-tools" ] || MISSING+=("platform-tools")
+          [ -d "$SDK_DIR/platforms/android-36" ] || MISSING+=("platforms;android-36")
+          [ -d "$SDK_DIR/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "Installing Android SDK packages: ${MISSING[*]}"
+            for attempt in 1 2 3; do
+              if "$SDKMANAGER" --sdk_root="$SDK_DIR" "${MISSING[@]}"; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "::error::Failed to install Android SDK packages after 3 attempts."
+                exit 1
+              fi
+              echo "sdkmanager attempt ${attempt} failed, retrying in 10s..."
+              sleep 10
+            done
+          else
+            echo "Required Android SDK API 36 components are already installed."
+          fi
 
       - name: Ensure Gradle wrapper is executable
         shell: bash
@@ -166,6 +211,7 @@ jobs:
         run: ./gradlew :app:assembleDebug -PappVersionCode="${VERSION_CODE}" -PappVersionName="${VERSION_NAME}" --no-daemon --stacktrace
 
       - name: Prepare shareable APK files
+        id: pack
         shell: bash
         env:
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
@@ -181,6 +227,10 @@ jobs:
           cp "$SRC_APK" "dist/cashero-ai-latest.apk"
           cp "$SRC_APK" "dist/cashero-ai-v${VERSION_NAME}-b${VERSION_CODE}.apk"
           (cd dist && sha256sum cashero-ai-latest.apk > cashero-ai-latest.apk.sha256)
+          APK_SHA256="$(awk '{print $1}' dist/cashero-ai-latest.apk.sha256)"
+          APK_SIZE_MB="$(python3 -c 'import os, sys; print("%.1f MB" % (os.path.getsize(sys.argv[1]) / (1024 * 1024)))' dist/cashero-ai-latest.apk)"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "apk_size_mb=${APK_SIZE_MB}" >> "$GITHUB_OUTPUT"
           ls -lh dist/
 
       - name: Upload APK artifact
@@ -210,83 +260,195 @@ jobs:
           name: cashero-ai-debug-apk
           path: dist
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish APK and update release notes and timestamp
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ needs.build-apk.outputs.version_name }}
           VERSION_CODE: ${{ needs.build-apk.outputs.version_code }}
+          BUILD_TIME_UTC: ${{ needs.build-apk.outputs.build_time_utc }}
+          BUILD_ISO_UTC: ${{ needs.build-apk.outputs.build_iso_utc }}
+          APK_SHA256: ${{ needs.build-apk.outputs.apk_sha256 }}
+          APK_SIZE_MB: ${{ needs.build-apk.outputs.apk_size_mb }}
+          EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          SHORT_SHA="${COMMIT_SHA:0:7}"
-          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
           VERSIONED_APK="dist/cashero-ai-v${VERSION_NAME}-b${VERSION_CODE}.apk"
           LATEST_APK="dist/cashero-ai-latest.apk"
           SHA_FILE="dist/cashero-ai-latest.apk.sha256"
 
-          if [ ! -s "$LATEST_APK" ]; then
-            echo "::error::Expected $LATEST_APK to exist."
+          if [ ! -s "$LATEST_APK" ] || [ ! -s "$VERSIONED_APK" ]; then
+            echo "::error::Expected APK files are missing from dist/."
             exit 1
           fi
 
           if [ "$REF_TYPE" = "tag" ]; then
             TAG="$REF_NAME"
-            TITLE="Cashero AI ${TAG}"
-            IS_ROLLING="false"
           else
-            TAG="latest"
-            TITLE="Cashero AI v${VERSION_NAME} (Latest Build)"
-            IS_ROLLING="true"
+            TAG="v${VERSION_NAME}"
           fi
-
+          TITLE="Cashero AI v${VERSION_NAME} (build ${VERSION_CODE})"
           NOTES_FILE="$(mktemp)"
-          cat > "$NOTES_FILE" <<EOF
-          Direct install APK for **Cashero AI v${VERSION_NAME}** (build ${VERSION_CODE}, commit \`${SHORT_SHA}\`).
 
-          - Built automatically on ${BUILD_DATE}
-          - Direct download: https://github.com/${REPO}/releases/latest/download/cashero-ai-latest.apk
-          - Workflow run: https://github.com/${REPO}/actions/runs/${RUN_ID}
+          python3 - "$NOTES_FILE" "$TAG" <<'PY'
+          import datetime
+          import os
+          import subprocess
+          import sys
 
-          ### How to install on Android
-          1. Tap **cashero-ai-latest.apk** below to download it.
-          2. Open the downloaded file and allow installs from your browser when prompted.
-          3. Tap **Install** (or **Update** if Cashero AI is already installed).
-          EOF
+          notes_path = sys.argv[1]
+          target_tag = sys.argv[2]
 
-          if [ "$IS_ROLLING" = "true" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f "$TAG" "$COMMIT_SHA"
-            git push origin "refs/tags/${TAG}" --force
-          fi
+          def run_git(args):
+              result = subprocess.run(["git"] + args, capture_output=True, text=True)
+              return result.stdout.strip() if result.returncode == 0 else ""
 
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            if [ "$IS_ROLLING" = "true" ]; then
-              OLD_ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' || true)"
-              for asset in $OLD_ASSETS; do
-                case "$asset" in
-                  cashero-ai-v*.apk)
-                    if [ "dist/$asset" != "$VERSIONED_APK" ]; then
-                      gh release delete-asset "$TAG" "$asset" --repo "$REPO" --yes || true
-                    fi
-                    ;;
-                esac
-              done
+          version_name = os.environ["VERSION_NAME"]
+          version_code = os.environ["VERSION_CODE"]
+          build_time_utc = os.environ["BUILD_TIME_UTC"]
+          build_iso_utc = os.environ["BUILD_ISO_UTC"]
+          apk_sha256 = os.environ.get("APK_SHA256", "")
+          apk_size_mb = os.environ.get("APK_SIZE_MB", "")
+          event_name = os.environ.get("EVENT_NAME", "push")
+          ref_name = os.environ.get("REF_NAME", "")
+          commit_sha = os.environ.get("COMMIT_SHA", "")
+          short_sha = commit_sha[:7]
+          repo = os.environ["REPO"]
+          run_id = os.environ["RUN_ID"]
+          run_number = os.environ.get("RUN_NUMBER", "")
+
+          published_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+          def clean_md(text):
+              return text.replace("\u2014", "-").replace("\r", "").strip()
+
+          commit_subject = clean_md(run_git(["log", "-1", "--pretty=format:%s"])) or "Update"
+          commit_author = clean_md(run_git(["log", "-1", "--pretty=format:%an"]))
+          commit_date = clean_md(run_git(["log", "-1", "--pretty=format:%ci"]))
+
+          prev_tag = run_git(["describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD~1"])
+          if prev_tag and prev_tag != target_tag:
+              log_output = run_git(["log", f"{prev_tag}..HEAD", "--no-merges", "-n", "10", "--pretty=format:- %s (`%h`)"])
+          else:
+              log_output = run_git(["log", "-n", "5", "--no-merges", "--pretty=format:- %s (`%h`)"])
+
+          changes_block = clean_md(log_output) if log_output else f"- {commit_subject} (`{short_sha}`)"
+
+          lines = [
+              f"Direct install APK for **Cashero AI v{version_name}** (build `{version_code}`, commit `{short_sha}`).",
+              "",
+              "### Release Info",
+              f"- **Version:** `v{version_name}` (build `{version_code}`, run `#{run_number}`)",
+              f"- **Published:** {published_utc}",
+              f"- **Built:** {build_time_utc} (`{build_iso_utc}`)",
+              f"- **Trigger:** `{event_name}` on `{ref_name}`",
+              f"- **Latest commit:** {commit_subject} (`{short_sha}`)" + (f" by {commit_author}" if commit_author else ""),
+          ]
+          if commit_date:
+              lines.append(f"- **Commit time:** {commit_date}")
+          if apk_size_mb:
+              lines.append(f"- **APK size:** {apk_size_mb}")
+          if apk_sha256:
+              lines.append(f"- **SHA-256:** `{apk_sha256}`")
+
+          lines.extend([
+              f"- **Direct download:** https://github.com/{repo}/releases/latest/download/cashero-ai-latest.apk",
+              f"- **Workflow run:** https://github.com/{repo}/actions/runs/{run_id}",
+              "",
+              "### What Changed",
+              changes_block,
+              "",
+              "### How to install on Android",
+              "1. Open Cashero AI and tap **Update** in Settings, or tap **cashero-ai-latest.apk** below.",
+              "2. If installing manually, open the downloaded file and allow installs from your browser when prompted.",
+              "3. Tap **Install** (or **Update** if Cashero AI is already installed).",
+              "",
+          ])
+
+          with open(notes_path, "w", encoding="utf-8") as fh:
+              fh.write("\n".join(lines))
+          PY
+
+          ensure_tag_points_to_commit() {
+            local target_tag="$1"
+            local existing_sha
+            existing_sha="$(git ls-remote --tags origin "refs/tags/${target_tag}" | awk '{print $1}' || true)"
+            if [ "$existing_sha" != "$COMMIT_SHA" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -f "$target_tag" "$COMMIT_SHA"
+              git push origin "refs/tags/${target_tag}" --force
             fi
-            gh release upload "$TAG" "$LATEST_APK" "$VERSIONED_APK" "$SHA_FILE" --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" --latest
-          else
-            gh release create "$TAG" "$LATEST_APK" "$VERSIONED_APK" "$SHA_FILE" \
-              --repo "$REPO" \
-              --target "$COMMIT_SHA" \
-              --title "$TITLE" \
-              --notes-file "$NOTES_FILE" \
-              --latest
+          }
+
+          publish_or_update_release() {
+            local target_tag="$1"
+            local mark_latest="$2"
+            local cleanup_old_apks="$3"
+
+            if gh release view "$target_tag" --repo "$REPO" >/dev/null 2>&1; then
+              if [ "$REF_TYPE" != "tag" ] || [ "$target_tag" = "latest" ]; then
+                ensure_tag_points_to_commit "$target_tag"
+              fi
+              if [ "$cleanup_old_apks" = "true" ]; then
+                OLD_ASSETS="$(gh release view "$target_tag" --repo "$REPO" --json assets --jq '.assets[].name' || true)"
+                for asset in $OLD_ASSETS; do
+                  case "$asset" in
+                    cashero-ai-v*.apk)
+                      if [ "dist/$asset" != "$VERSIONED_APK" ]; then
+                        gh release delete-asset "$target_tag" "$asset" --repo "$REPO" --yes || true
+                      fi
+                      ;;
+                  esac
+                done
+              fi
+              gh release upload "$target_tag" "$LATEST_APK" "$VERSIONED_APK" "$SHA_FILE" --repo "$REPO" --clobber
+              if [ "$mark_latest" = "true" ]; then
+                gh release edit "$target_tag" --repo "$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" --latest
+              else
+                gh release edit "$target_tag" --repo "$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" --latest=false
+              fi
+            else
+              if [ "$mark_latest" = "true" ]; then
+                gh release create "$target_tag" "$LATEST_APK" "$VERSIONED_APK" "$SHA_FILE" \
+                  --repo "$REPO" \
+                  --target "$COMMIT_SHA" \
+                  --title "$TITLE" \
+                  --notes-file "$NOTES_FILE" \
+                  --latest
+              else
+                gh release create "$target_tag" "$LATEST_APK" "$VERSIONED_APK" "$SHA_FILE" \
+                  --repo "$REPO" \
+                  --target "$COMMIT_SHA" \
+                  --title "$TITLE" \
+                  --notes-file "$NOTES_FILE" \
+                  --latest=false
+              fi
+            fi
+          }
+
+          # Create or update the versioned release so GitHub updates the Latest badge and published_at time.
+          publish_or_update_release "$TAG" "true" "false"
+
+          # Keep the rolling "latest" release notes, timestamp text, and APK assets in sync if it already exists.
+          if [ "$TAG" != "latest" ] && gh release view "latest" --repo "$REPO" >/dev/null 2>&1; then
+            publish_or_update_release "latest" "false" "true"
           fi
+
+          {
+            echo "## Cashero AI APK Published"
+            echo ""
+            echo "- **Version:** \`v${VERSION_NAME}\` (build \`${VERSION_CODE}\`)"
+            echo "- **Build time:** ${BUILD_TIME_UTC}"
+            echo "- **Commit:** \`${COMMIT_SHA:0:7}\` on \`${REF_NAME}\`"
+            echo "- **Release page:** https://github.com/${REPO}/releases/tag/${TAG}"
+            echo "- **Direct APK download:** https://github.com/${REPO}/releases/latest/download/cashero-ai-latest.apk"
+          } >> "$GITHUB_STEP_SUMMARY"
 
           echo "Published release ${TAG}: https://github.com/${REPO}/releases/tag/${TAG}"
