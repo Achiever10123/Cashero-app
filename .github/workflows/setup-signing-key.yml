@@ -1,0 +1,100 @@
+name: Setup Signing Key (One-Time)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-signing-key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Generate reusable Android signing keystore
+        id: keygen
+        shell: bash
+        env:
+          HAS_EXISTING_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 != '' }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ "$HAS_EXISTING_SECRET" = "true" ]; then
+            echo "::warning::A DEBUG_KEYSTORE_BASE64 secret already exists. Do NOT replace it unless you want a brand new signing key (replacing it will block in-place updates for existing installs)."
+          fi
+
+          mkdir -p key-output
+          KEYSTORE_PATH="key-output/cashero-debug.keystore"
+          BASE64_PATH="key-output/DEBUG_KEYSTORE_BASE64.txt"
+          FINGERPRINT_PATH="key-output/FINGERPRINTS.txt"
+
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_PATH" \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass android \
+            -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" > /dev/null 2>&1
+
+          base64 -w 0 "$KEYSTORE_PATH" > "$BASE64_PATH"
+
+          CERT_INFO="$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey)"
+          SHA1="$(echo "$CERT_INFO" | awk -F'SHA1: ' '/SHA1:/{print $2; exit}' | tr -d '[:space:]')"
+          SHA256="$(echo "$CERT_INFO" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')"
+
+          {
+            echo "Package name: com.aistudio.cashero.kxmpzq"
+            echo "Key alias: androiddebugkey"
+            echo "SHA-1: ${SHA1}"
+            echo "SHA-256: ${SHA256}"
+          } > "$FINGERPRINT_PATH"
+
+          echo "Generated reusable keystore successfully."
+          echo "SHA-1: ${SHA1}"
+          echo "SHA-256: ${SHA256}"
+
+          {
+            echo "## Your Reusable Android Signing Key Is Ready"
+            echo ""
+            if [ "$HAS_EXISTING_SECRET" = "true" ]; then
+              echo "> **Note:** You already have a \`DEBUG_KEYSTORE_BASE64\` secret saved. Only replace it if you intentionally want to switch to a brand new signing key."
+              echo ""
+            fi
+            if [ "$IS_PRIVATE_REPO" != "true" ]; then
+              echo "> **Security reminder:** Because this repository is public, **delete this workflow run** after downloading and saving the secret (Actions > this run > three dots menu > Delete workflow run). The artifact also expires automatically after 1 day."
+              echo ""
+            fi
+            echo "### Step 1: Save the GitHub Secret"
+            echo "1. Scroll to the **Artifacts** section at the bottom of this page and download **cashero-signing-key**."
+            echo "2. Unzip it and open **DEBUG_KEYSTORE_BASE64.txt**. Copy all the text inside."
+            echo "3. Open [New repository secret](https://github.com/${REPO}/settings/secrets/actions/new)."
+            echo "4. Set **Name** to \`DEBUG_KEYSTORE_BASE64\`, paste the text into **Secret**, and click **Add secret**."
+            echo ""
+            echo "### Step 2: Paste these fingerprints into Firebase Console (one time)"
+            echo "Open [Firebase Project Settings](https://console.firebase.google.com/project/gen-lang-client-0814132617/settings/general), select Android app \`com.aistudio.cashero.kxmpzq\`, and click **Add fingerprint** for both values:"
+            echo ""
+            echo "- **SHA-1:** \`${SHA1}\`"
+            echo "- **SHA-256:** \`${SHA256}\`"
+            echo ""
+            echo "### Step 3: Build your permanent APK"
+            echo "1. (Optional) Download the updated \`google-services.json\` from Firebase and update \`app/google-services.json\` or the \`GOOGLE_SERVICES_JSON\` secret."
+            echo "2. Run **Build & Release Android APK** from the Actions tab (or push any commit)."
+            echo "3. Uninstall any old conflicting Cashero AI build on your phone once, then install the new APK. All future updates and Google Sign-In will work smoothly."
+            echo ""
+            echo "### Step 4: Clean up"
+            echo "Delete this run from [this workflow page](${RUN_URL}) once you have saved \`DEBUG_KEYSTORE_BASE64\` and backed up \`cashero-debug.keystore\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload signing key bundle (expires in 1 day)
+        uses: actions/upload-artifact@v6
+        with:
+          name: cashero-signing-key
+          path: key-output/*
+          retention-days: 1
+          if-no-files-found: error
