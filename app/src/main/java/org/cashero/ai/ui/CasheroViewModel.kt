@@ -150,6 +150,7 @@ class CasheroViewModel(
 
     private var lastAlertedPeriodKey: String = ""
     private var lastWidgetSignature: String = ""
+    private var lastSideEffectWorkspaceHash: Int = 0
     private var syncJob: Job? = null
     private var adminJob: Job? = null
     private var updateDownloadJob: Job? = null
@@ -165,6 +166,9 @@ class CasheroViewModel(
     val undoDeleteEvents = _undoDeleteEvents.asSharedFlow()
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdateManager.cleanupOldUpdateApks(appContext)
+        }
         viewModelScope.launch {
             preferences.settings.collect { s ->
                 feedbackEngine.soundEnabled = s.soundEffectsEnabled
@@ -438,19 +442,25 @@ class CasheroViewModel(
         }
 
         if (settings.onboardingComplete) {
-            checkPeriodicDueAlerts(workspace, settings)
-            if (!settings.demoMode) {
-                val monthSpent = FinanceEngine.monthExpenses(workspace, activeMonth).sumOf { it.amountMinor }
-                val widgetSig = "$activeMonth|$monthSpent|${settings.monthlyBudgetMinor}|${settings.currency}"
-                if (widgetSig != lastWidgetSignature) {
-                    lastWidgetSignature = widgetSig
-                    CasheroSummaryWidget.updateSummary(
-                        context = appContext,
-                        spentMinor = monthSpent,
-                        monthlyBudgetMinor = settings.monthlyBudgetMinor,
-                        currency = settings.currency,
-                        monthKey = activeMonth,
-                    )
+            val sideEffectKey = 31 * (31 * workspace.hashCode() + settings.hashCode()) + activeMonth.hashCode()
+            if (sideEffectKey != lastSideEffectWorkspaceHash) {
+                lastSideEffectWorkspaceHash = sideEffectKey
+                checkPeriodicDueAlerts(workspace, settings)
+                if (!settings.demoMode) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val monthSpent = FinanceEngine.monthExpenses(workspace, activeMonth).sumOf { it.amountMinor }
+                        val widgetSig = "$activeMonth|$monthSpent|${settings.monthlyBudgetMinor}|${settings.currency}"
+                        if (widgetSig != lastWidgetSignature) {
+                            lastWidgetSignature = widgetSig
+                            CasheroSummaryWidget.updateSummary(
+                                context = appContext,
+                                spentMinor = monthSpent,
+                                monthlyBudgetMinor = settings.monthlyBudgetMinor,
+                                currency = settings.currency,
+                                monthKey = activeMonth,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -542,7 +552,7 @@ class CasheroViewModel(
             preferences.completeOnboarding(profile, currency, null)
             preferences.setDemoMode(true)
             _activeMonthKey.value = MoneyUtils.currentMonthKey()
-            emitMessage("Demo mode enabled — sample data loaded.")
+            emitMessage("Demo mode enabled: sample data loaded.")
         }
     }
 
@@ -804,7 +814,13 @@ class CasheroViewModel(
                 },
             )
             result.onSuccess { file ->
-                _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(file.absolutePath)
+                val compat = withContext(Dispatchers.IO) {
+                    AppUpdateManager.verifyUpdateCompatibility(appContext, file)
+                }
+                _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(
+                    apkPath = file.absolutePath,
+                    compatibility = compat,
+                )
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 _updateDownloadState.value = UpdateDownloadState.Error(
@@ -817,6 +833,16 @@ class CasheroViewModel(
     fun cancelUpdateDownload() {
         updateDownloadJob?.cancel()
         updateDownloadJob = null
+        _updateDownloadState.value = UpdateDownloadState.Idle
+    }
+
+    fun deleteCachedUpdateApkAndDismiss() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdateManager.deleteCachedUpdateApks(appContext)
+        }
+        _availableUpdate.value = null
         _updateDownloadState.value = UpdateDownloadState.Idle
     }
 

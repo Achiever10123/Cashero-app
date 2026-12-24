@@ -30,8 +30,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,11 +86,14 @@ fun HistoryScreen(
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         // Search & Action Header
-        item {
-            CasheroCard(contentPadding = PaddingValues(14.dp)) {
+        item(key = "history_search_header") {
+            CasheroCard(
+                modifier = Modifier.padding(bottom = 12.dp),
+                contentPadding = PaddingValues(14.dp),
+            ) {
                 OutlinedTextField(
                     value = filters.query,
                     onValueChange = { onUpdateFilters(filters.copy(query = it)) },
@@ -231,8 +236,9 @@ fun HistoryScreen(
 
         // Duplicate Warning Banner
         if (duplicates.isNotEmpty()) {
-            item {
+            item(key = "duplicate_warning") {
                 CasheroCard(
+                    modifier = Modifier.padding(bottom = 12.dp),
                     containerColor = CasheroTheme.colors.yellow.copy(alpha = 0.12f),
                     contentPadding = PaddingValues(14.dp),
                 ) {
@@ -255,9 +261,9 @@ fun HistoryScreen(
         }
 
         // Totals Summary Row
-        item {
+        item(key = "history_totals") {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -275,9 +281,9 @@ fun HistoryScreen(
             }
         }
 
-        // Transactions List
+        // Transactions List (virtualized per row for buttery 60/120fps scrolling)
         if (filtered.isEmpty()) {
-            item {
+            item(key = "empty_history") {
                 CasheroCard {
                     EmptyStateView(
                         icon = Icons.Rounded.History,
@@ -287,17 +293,36 @@ fun HistoryScreen(
                 }
             }
         } else {
-            item {
-                CasheroCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                    filtered.forEachIndexed { idx, expense ->
+            itemsIndexed(
+                items = filtered,
+                key = { _, expense -> expense.id },
+            ) { idx, expense ->
+                val isFirst = idx == 0
+                val isLast = idx == filtered.lastIndex
+                val rowShape = when {
+                    isFirst && isLast -> RoundedCornerShape(18.dp)
+                    isFirst -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                    isLast -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = rowShape,
+                    color = CasheroTheme.colors.card,
+                    border = BorderStroke(
+                        width = if (CasheroTheme.colors.isHighContrast) 1.5.dp else 1.dp,
+                        color = CasheroTheme.colors.border,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
                         ExpenseRow(
                             expense = expense,
                             currency = currency,
                             onClick = { onEditExpense(expense) },
-                            onDelete = { onDeleteExpense(expense.id) }
+                            onDelete = { onDeleteExpense(expense.id) },
                         )
-                        if (idx < filtered.lastIndex) {
-                            HorizontalDivider(color = CasheroTheme.colors.border)
+                        if (!isLast) {
+                            HorizontalDivider(color = CasheroTheme.colors.border.copy(alpha = 0.6f))
                         }
                     }
                 }

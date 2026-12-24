@@ -1,6 +1,8 @@
 package org.cashero.ai.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
@@ -18,10 +20,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,11 +62,16 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -68,6 +80,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.cashero.ai.R
+import org.cashero.ai.data.AppUpdateManager
 import org.cashero.ai.ui.theme.CasheroTheme
 
 private const val TAG = "AuthScreen"
@@ -89,6 +102,76 @@ suspend fun signOutOfFirebase(context: Context) = withContext(NonCancellable) {
 private suspend fun exchangeGoogleIdToken(idToken: String) {
     val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
     Firebase.auth.signInWithCredential(firebaseCredential).await()
+}
+
+private data class SignInErrorInfo(
+    val title: String,
+    val message: String,
+    val diagnosticDetails: String,
+)
+
+private fun buildSignInErrorInfo(
+    context: Context,
+    exception: Throwable,
+): SignInErrorInfo {
+    val raw = exception.message.orEmpty()
+    val lower = raw.lowercase()
+    val sha1 = AppUpdateManager.getInstalledSigningSha1(context) ?: "unknown"
+    val details = "Type: ${exception::class.java.simpleName}\nMessage: $raw\nSHA-1: $sha1\nPackage: ${context.packageName}"
+
+    return when {
+        exception is FirebaseNetworkException || lower.contains("network") || lower.contains("timeout") -> {
+            SignInErrorInfo(
+                title = "Connection issue",
+                message = "Could not reach Google or Firebase. Check your internet connection and try again.",
+                diagnosticDetails = details,
+            )
+        }
+        lower.contains("28444") || lower.contains("developer console") || lower.contains("developer_error") ||
+            lower.contains("reauth failed") || lower.contains("12500") || lower.contains("sha-1") ||
+            lower.contains("not authorized") -> {
+            SignInErrorInfo(
+                title = "App signing key not registered",
+                message = "Google Sign-In rejected this build's signing key. Register this SHA-1 in Firebase Console (Project Settings > Android app), or install the build signed with the original keystore:\nSHA-1: $sha1",
+                diagnosticDetails = details,
+            )
+        }
+        exception is NoCredentialException -> {
+            SignInErrorInfo(
+                title = "No Google account available",
+                message = "No Gmail account could be used by Google Play Services. Make sure a Google account is signed in under Android Settings > Accounts, then retry.",
+                diagnosticDetails = details,
+            )
+        }
+        exception is GetCredentialProviderConfigurationException || exception is GetCredentialUnsupportedException -> {
+            SignInErrorInfo(
+                title = "Google Play Services issue",
+                message = "Credential Manager is unavailable or outdated on this device. Update Google Play Services and try again.",
+                diagnosticDetails = details,
+            )
+        }
+        exception is GoogleIdTokenParsingException -> {
+            SignInErrorInfo(
+                title = "Invalid Google token",
+                message = "Could not read the Google sign-in token. Update Google Play Services and retry.",
+                diagnosticDetails = details,
+            )
+        }
+        exception is FirebaseAuthException -> {
+            SignInErrorInfo(
+                title = "Firebase sign-in failed (${exception.errorCode})",
+                message = raw.ifBlank { "Firebase rejected the Google credential. Please try again." },
+                diagnosticDetails = details,
+            )
+        }
+        else -> {
+            SignInErrorInfo(
+                title = "Sign-in failed",
+                message = raw.ifBlank { "Google Sign-In could not complete. Please try again or continue without signing in." },
+                diagnosticDetails = details,
+            )
+        }
+    }
 }
 
 private suspend fun attemptSilentGoogleSignIn(context: Context) {
@@ -123,39 +206,86 @@ private suspend fun attemptSilentGoogleSignIn(context: Context) {
     }
 }
 
-private suspend fun performInteractiveGoogleSignIn(context: Context): String? {
-    val activity = context.findActivity() ?: return "Could not open Google Sign-In."
+private suspend fun requestCredentialAndSignIn(
+    activity: Activity,
+    credentialManager: CredentialManager,
+    request: GetCredentialRequest,
+) {
+    val result = credentialManager.getCredential(activity, request)
+    val credential = result.credential
+    if (credential is CustomCredential &&
+        credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+    ) {
+        val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+        exchangeGoogleIdToken(googleCred.idToken)
+    } else {
+        throw IllegalStateException("Unexpected credential type returned by Google Sign-In.")
+    }
+}
+
+private suspend fun performInteractiveGoogleSignIn(context: Context): SignInErrorInfo? {
+    val activity = context.findActivity()
+        ?: return SignInErrorInfo(
+            title = "Window unavailable",
+            message = "Could not open Google Sign-In from this screen. Please restart the app and try again.",
+            diagnosticDetails = "Activity context was null",
+        )
     val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
     if (serverClientId.isNullOrBlank()) {
-        return "Google Sign-In configuration is missing (default_web_client_id)."
+        return SignInErrorInfo(
+            title = "Sign-in misconfigured",
+            message = "Google Sign-In configuration is missing (default_web_client_id).",
+            diagnosticDetails = "Missing R.string.default_web_client_id",
+        )
     }
-    val option = GetSignInWithGoogleOption.Builder(serverClientId).build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(option)
+
+    val credentialManager = CredentialManager.create(activity)
+    // Primary interactive option: one option per GetCredentialRequest for API 36 responsiveness.
+    val primaryRequest = GetCredentialRequest.Builder()
+        .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId).build())
         .build()
+
     return try {
-        val result = CredentialManager.create(activity).getCredential(activity, request)
-        val credential = result.credential
-        if (credential is CustomCredential &&
-            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-        ) {
-            val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
-            exchangeGoogleIdToken(googleCred.idToken)
-            null
-        } else {
-            "Unexpected credential type returned by Google Sign-In."
-        }
+        requestCredentialAndSignIn(activity, credentialManager, primaryRequest)
+        null
     } catch (e: GetCredentialCancellationException) {
-        Log.d(TAG, "Google Sign-In cancelled by user", e)
+        Log.w(TAG, "Google Sign-In cancelled by user", e)
         null
     } catch (e: CancellationException) {
         throw e
-    } catch (e: GetCredentialException) {
-        Log.e(TAG, "Google Sign-In failed", e)
-        e.message ?: "Google Sign-In failed. Please try again."
+    } catch (primaryErr: GetCredentialException) {
+        Log.w(TAG, "Primary Google Sign-In failed, trying Google ID fallback", primaryErr)
+        val shouldFallback = primaryErr is NoCredentialException ||
+            primaryErr is GetCredentialUnsupportedException ||
+            primaryErr.message.orEmpty().contains("28444", ignoreCase = true) ||
+            primaryErr.message.orEmpty().contains("cannot find a matching credential", ignoreCase = true)
+        if (!shouldFallback) {
+            return buildSignInErrorInfo(context, primaryErr)
+        }
+        // Fallback: single GetGoogleIdOption allowing any Google account on the device.
+        try {
+            val fallbackOption = GetGoogleIdOption.Builder()
+                .setServerClientId(serverClientId)
+                .setFilterByAuthorizedAccounts(false)
+                .setAutoSelectEnabled(false)
+                .build()
+            val fallbackRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(fallbackOption)
+                .build()
+            requestCredentialAndSignIn(activity, credentialManager, fallbackRequest)
+            null
+        } catch (cancelErr: GetCredentialCancellationException) {
+            Log.w(TAG, "Fallback Google Sign-In cancelled by user", cancelErr)
+            null
+        } catch (cancelErr: CancellationException) {
+            throw cancelErr
+        } catch (fallbackErr: Exception) {
+            Log.e(TAG, "Fallback Google Sign-In also failed", fallbackErr)
+            buildSignInErrorInfo(context, primaryErr)
+        }
     } catch (e: Exception) {
         Log.e(TAG, "Unexpected sign-in error", e)
-        e.message ?: "Unable to sign in right now. Please try again."
+        buildSignInErrorInfo(context, e)
     }
 }
 
@@ -167,7 +297,8 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorInfo by remember { mutableStateOf<SignInErrorInfo?>(null) }
+    var copiedFeedback by remember { mutableStateOf(false) }
 
     LaunchedEffect(allowSilentSignIn) {
         if (allowSilentSignIn) {
@@ -182,6 +313,7 @@ fun AuthScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 32.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -215,7 +347,7 @@ fun AuthScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Track budgets, freelancer income, and goals across devices with real-time cloud sync and Gemini-powered insights.",
+                    text = "Track budgets, freelancer income, and goals across devices with real-time cloud sync and smart insights.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = CasheroTheme.colors.textSecondary,
                     textAlign = TextAlign.Center,
@@ -240,7 +372,7 @@ fun AuthScreen(
                         AuthFeatureRow(
                             icon = Icons.Rounded.AutoAwesome,
                             title = "Cashero Intelligence",
-                            subtitle = "Chat with Gemini to analyze spending and propose budget actions.",
+                            subtitle = "Smart spending analysis, weekly check-ins, and proposed budget actions.",
                         )
                         AuthFeatureRow(
                             icon = Icons.Rounded.NotificationsActive,
@@ -252,30 +384,68 @@ fun AuthScreen(
 
                 Spacer(Modifier.height(28.dp))
 
-                if (errorMessage != null) {
+                errorInfo?.let { err ->
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = CasheroTheme.colors.red.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = CasheroTheme.colors.red.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, CasheroTheme.colors.red.copy(alpha = 0.30f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CasheroTheme.colors.red,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = CasheroTheme.colors.red,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = err.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CasheroTheme.colors.red,
+                                )
+                            }
+                            Text(
+                                text = err.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            TextButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Cashero Sign-In Error", err.diagnosticDetails))
+                                    copiedFeedback = true
+                                },
+                                modifier = Modifier.testTag("copy_auth_error_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (copiedFeedback) "Details copied" else "Copy error details")
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
 
                 Button(
                     onClick = {
                         if (isLoading) return@Button
                         isLoading = true
-                        errorMessage = null
+                        errorInfo = null
+                        copiedFeedback = false
                         scope.launch {
-                            val err = performInteractiveGoogleSignIn(context)
-                            errorMessage = err
+                            errorInfo = performInteractiveGoogleSignIn(context)
                             isLoading = false
                         }
                     },
@@ -297,9 +467,13 @@ fun AuthScreen(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text("Signing in…", fontWeight = FontWeight.SemiBold)
+                        Text("Signing in...", fontWeight = FontWeight.SemiBold)
                     } else {
-                        Text("Continue with Google", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Continue with Google",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))

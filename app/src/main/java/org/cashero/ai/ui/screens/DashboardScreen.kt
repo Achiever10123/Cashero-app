@@ -112,9 +112,12 @@ fun DashboardScreen(
             .entries.sortedByDescending { it.value }
     }
 
-    val (year, zeroMonth) = MoneyUtils.parseMonthKey(monthKey)
-    val daysInMonth = YearMonth.of(year, zeroMonth + 1).lengthOfMonth()
-    val elapsedDays = if (monthKey == MoneyUtils.currentMonthKey()) LocalDate.now().dayOfMonth.coerceAtLeast(1) else daysInMonth
+    val (year, zeroMonth) = remember(monthKey) { MoneyUtils.parseMonthKey(monthKey) }
+    val daysInMonth = remember(year, zeroMonth) { YearMonth.of(year, zeroMonth + 1).lengthOfMonth() }
+    val currentMonthKey = remember { MoneyUtils.currentMonthKey() }
+    val elapsedDays = remember(monthKey, currentMonthKey, daysInMonth) {
+        if (monthKey == currentMonthKey) LocalDate.now().dayOfMonth.coerceAtLeast(1) else daysInMonth
+    }
     val projectedMinor = ((spentMinor.toDouble() / elapsedDays.toDouble()) * daysInMonth.toDouble()).toLong()
     val monthOptions = remember { MoneyUtils.recentMonthKeys(6).reversed() }
     val streakDays = remember(state.workspace.expenses) {
@@ -136,7 +139,7 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Month switcher pills
-        item {
+        item(key = "month_pills") {
             MonthPillRow(
                 months = monthOptions,
                 selectedMonthKey = monthKey,
@@ -146,7 +149,7 @@ fun DashboardScreen(
 
         // Daily Quote Toast card
         if (state.quoteVisible) {
-            item {
+            item(key = "daily_quote") {
                 CasheroCard(
                     containerColor = CasheroTheme.colors.accent.copy(alpha = 0.08f),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -167,7 +170,7 @@ fun DashboardScreen(
                                 color = CasheroTheme.colors.textPrimary,
                             )
                             Text(
-                                text = "— ${state.dailyQuote.author}",
+                                text = "- ${state.dailyQuote.author}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CasheroTheme.colors.textMuted,
                             )
@@ -194,7 +197,7 @@ fun DashboardScreen(
         }
 
         // Hero Net Balance + Financial Health Card
-        item {
+        item(key = "hero_balance") {
             val colors = CasheroTheme.colors
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -308,7 +311,7 @@ fun DashboardScreen(
 
         // Compact AI Insight Card on Home
         if (topRecommendation != null) {
-            item {
+            item(key = "top_recommendation") {
                 val colors = CasheroTheme.colors
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -364,7 +367,7 @@ fun DashboardScreen(
 
         // Who Owes You (unsettled split bills)
         if (unsettledSplits.isNotEmpty()) {
-            item {
+            item(key = "unsettled_splits") {
                 val owedTotal = unsettledSplits.sumOf { it.splitOwedMinor }
                 CasheroCard(
                     containerColor = CasheroTheme.colors.yellow.copy(alpha = 0.08f),
@@ -416,7 +419,7 @@ fun DashboardScreen(
         }
 
         // 2x2 Stat Grid
-        item {
+        item(key = "stat_grid") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatTile(
@@ -459,7 +462,7 @@ fun DashboardScreen(
 
         // Compact Wallets Summary
         if (walletTotals.isNotEmpty()) {
-            item {
+            item(key = "wallet_totals") {
                 CasheroCard(contentPadding = PaddingValues(14.dp)) {
                     SectionLabel("Spending by Wallet")
                     Spacer(Modifier.height(8.dp))
@@ -496,7 +499,7 @@ fun DashboardScreen(
         }
 
         // Collapsible Spending Insights & Anomaly Banner
-        item {
+        item(key = "insights_banner") {
             CasheroCard(contentPadding = PaddingValues(14.dp)) {
                 Row(
                     modifier = Modifier
@@ -570,7 +573,7 @@ fun DashboardScreen(
         }
 
         // Budget Usage Card
-        item {
+        item(key = "budget_usage") {
             CasheroCard {
                 SectionLabel(
                     text = if (state.settings.monthlyBudgetMinor != null) "Budget Usage" else "Income Usage",
@@ -685,7 +688,7 @@ fun DashboardScreen(
         }
 
         // Recent Transactions Card
-        item {
+        item(key = "recent_transactions") {
             CasheroCard {
                 SectionLabel(
                     text = "Recent Transactions",

@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,98 +82,105 @@ fun MoreHubScreen(
     val limitCount = state.settings.categoryBudgets.size + (if (state.settings.monthlyBudgetMinor != null) 1 else 0)
     val invoiceCount = state.workspace.invoices.size
 
-    val planningItems = listOf(
-        HubItem(
-            destination = SubDestination.DEBT_PLANNER,
-            title = "Debt Payoff Planner",
-            subtitle = "Snowball & avalanche timelines with progress milestones",
-            icon = Icons.AutoMirrored.Rounded.TrendingDown,
-            color = CasheroTheme.colors.accent,
-            badge = if (activeDebts > 0) "$activeDebts active" else "New",
-            testTag = "more_debt_planner",
-        ),
-        HubItem(
-            destination = SubDestination.BUDGET_ALERTS,
-            title = "Budget Limits & Alerts",
-            subtitle = "Set spending caps & get notified before you overspend",
-            icon = Icons.Rounded.NotificationsActive,
-            color = CasheroTheme.colors.red,
-            badge = if (limitCount > 0) "$limitCount set" else "Setup",
-            testTag = "more_budget_alerts",
-        ),
-        HubItem(
-            destination = SubDestination.GOALS,
-            title = "Savings Goals",
-            subtitle = "Save toward targets and celebrate milestones",
-            icon = Icons.Rounded.Flag,
-            color = CasheroTheme.colors.green,
-            badge = if (activeGoals > 0) "$activeGoals" else null,
-            testTag = "more_goals",
-        ),
-        HubItem(
-            destination = SubDestination.RECURRING,
-            title = "Recurring Bills",
-            subtitle = "Manage subscriptions & fixed monthly expenses",
-            icon = Icons.Rounded.Autorenew,
-            color = CasheroTheme.colors.teal,
-            badge = if (activeRecurring > 0) "$activeRecurring" else null,
-            testTag = "more_recurring",
-        ),
-    )
-
-    val incomeItems = listOf(
-        HubItem(
-            destination = SubDestination.PAYOUTS,
-            title = "Monthly Payouts",
-            subtitle = "Log your salary or regular monthly income",
-            icon = Icons.Rounded.AccountBalance,
-            color = CasheroTheme.colors.yellow,
-            testTag = "more_payouts",
-        ),
-        HubItem(
-            destination = SubDestination.FREELANCER,
-            title = "Freelancer Workspace",
-            subtitle = "Clients, invoices, tax reserves & emergency fund",
-            icon = Icons.Rounded.Work,
-            color = CasheroTheme.colors.accent,
-            badge = if (invoiceCount > 0) "$invoiceCount inv" else null,
-            testTag = "more_freelancer",
-        ),
-    )
-
-    val appItems = buildList {
-        add(
+    val colors = CasheroTheme.colors
+    val planningItems = remember(activeDebts, limitCount, activeGoals, activeRecurring, colors) {
+        listOf(
             HubItem(
-                destination = SubDestination.SETTINGS,
-                title = "Settings & Backups",
-                subtitle = "Currency, dark mode, text size, PIN lock & exports",
-                icon = Icons.Rounded.Settings,
-                color = CasheroTheme.colors.textSecondary,
-                testTag = "more_settings",
-            )
-        )
-        add(
+                destination = SubDestination.DEBT_PLANNER,
+                title = "Debt Payoff Planner",
+                subtitle = "Snowball & avalanche timelines with progress milestones",
+                icon = Icons.AutoMirrored.Rounded.TrendingDown,
+                color = colors.accent,
+                badge = if (activeDebts > 0) "$activeDebts active" else "New",
+                testTag = "more_debt_planner",
+            ),
             HubItem(
-                destination = SubDestination.HELP,
-                title = "Help, Privacy & Terms",
-                subtitle = "FAQs, in-app support, Privacy Policy & Terms",
-                icon = Icons.Rounded.HelpOutline,
-                color = CasheroTheme.colors.accent,
-                testTag = "more_help",
-            )
+                destination = SubDestination.BUDGET_ALERTS,
+                title = "Budget Limits & Alerts",
+                subtitle = "Set spending caps & get notified before you overspend",
+                icon = Icons.Rounded.NotificationsActive,
+                color = colors.red,
+                badge = if (limitCount > 0) "$limitCount set" else "Setup",
+                testTag = "more_budget_alerts",
+            ),
+            HubItem(
+                destination = SubDestination.GOALS,
+                title = "Savings Goals",
+                subtitle = "Save toward targets and celebrate milestones",
+                icon = Icons.Rounded.Flag,
+                color = colors.green,
+                badge = if (activeGoals > 0) "$activeGoals" else null,
+                testTag = "more_goals",
+            ),
+            HubItem(
+                destination = SubDestination.RECURRING,
+                title = "Recurring Bills",
+                subtitle = "Manage subscriptions & fixed monthly expenses",
+                icon = Icons.Rounded.Autorenew,
+                color = colors.teal,
+                badge = if (activeRecurring > 0) "$activeRecurring" else null,
+                testTag = "more_recurring",
+            ),
         )
-        if (state.isAdmin) {
+    }
+
+    val incomeItems = remember(invoiceCount, colors) {
+        listOf(
+            HubItem(
+                destination = SubDestination.PAYOUTS,
+                title = "Monthly Payouts",
+                subtitle = "Log your salary or regular monthly income",
+                icon = Icons.Rounded.AccountBalance,
+                color = colors.yellow,
+                testTag = "more_payouts",
+            ),
+            HubItem(
+                destination = SubDestination.FREELANCER,
+                title = "Freelancer Workspace",
+                subtitle = "Clients, invoices, tax reserves & emergency fund",
+                icon = Icons.Rounded.Work,
+                color = colors.accent,
+                badge = if (invoiceCount > 0) "$invoiceCount inv" else null,
+                testTag = "more_freelancer",
+            ),
+        )
+    }
+
+    val appItems = remember(state.isAdmin, colors) {
+        buildList {
             add(
                 HubItem(
-                    destination = SubDestination.ADMIN_PANEL,
-                    title = "Admin Panel",
-                    subtitle = "User feedback inbox, interactions & analytics",
-                    icon = Icons.Rounded.AdminPanelSettings,
-                    color = CasheroTheme.colors.teal,
-                    badge = "Owner",
-                    testTag = "more_admin_panel",
+                    destination = SubDestination.SETTINGS,
+                    title = "Settings & Backups",
+                    subtitle = "Currency, dark mode, text size, PIN lock & exports",
+                    icon = Icons.Rounded.Settings,
+                    color = colors.textSecondary,
+                    testTag = "more_settings",
                 )
             )
+            add(
+                HubItem(
+                    destination = SubDestination.HELP,
+                    title = "Help, Privacy & Terms",
+                    subtitle = "FAQs, in-app support, Privacy Policy & Terms",
+                    icon = Icons.Rounded.HelpOutline,
+                    color = colors.accent,
+                    testTag = "more_help",
+                )
+            )
+            if (state.isAdmin) {
+                add(
+                    HubItem(
+                        destination = SubDestination.ADMIN_PANEL,
+                        title = "Admin Panel",
+                        subtitle = "User feedback inbox, interactions & analytics",
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        color = colors.teal,
+                        badge = "Owner",
+                        testTag = "more_admin_panel",
+                    )
+                )
+            }
         }
     }
 
@@ -181,28 +189,28 @@ fun MoreHubScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // Quick summary header
-        item {
+        item(key = "hub_header") {
             CasheroCard(
-                containerColor = CasheroTheme.colors.accent.copy(alpha = 0.08f),
+                containerColor = colors.accent.copy(alpha = 0.08f),
                 contentPadding = PaddingValues(16.dp)
             ) {
                 Text(
                     text = if (state.settings.profile == "freelancer") "Freelancer Workspace" else "Personal Workspace",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = CasheroTheme.colors.textPrimary
+                    color = colors.textPrimary
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "Everything is organized below. Tap any row to open it.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CasheroTheme.colors.textSecondary
+                    color = colors.textSecondary
                 )
             }
         }
 
         // Section 1: Planning & Alerts
-        item {
+        item(key = "hub_planning") {
             HubSectionGroup(
                 label = "PLANNING & ALERTS",
                 items = planningItems,
@@ -211,7 +219,7 @@ fun MoreHubScreen(
         }
 
         // Section 2: Income & Work
-        item {
+        item(key = "hub_income") {
             HubSectionGroup(
                 label = "INCOME & WORK",
                 items = incomeItems,
@@ -220,7 +228,7 @@ fun MoreHubScreen(
         }
 
         // Section 3: App & Help
-        item {
+        item(key = "hub_app") {
             HubSectionGroup(
                 label = "APP & SUPPORT",
                 items = appItems,

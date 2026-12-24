@@ -2,7 +2,6 @@ package org.cashero.ai.ui
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,15 +35,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -97,20 +98,9 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -123,11 +113,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.cashero.ai.data.AppUpdateManager
 import org.cashero.ai.data.FeedbackEffect
 import org.cashero.ai.data.NotificationHelper
+import org.cashero.ai.data.UpdateCompatibility
 import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.PdfExportUtils
 import org.cashero.ai.ui.components.LocalFeedback
 import org.cashero.ai.ui.components.LocalPrivacyMode
+import org.cashero.ai.ui.components.MarkdownText
 import org.cashero.ai.ui.screens.AdminPanelScreen
 import org.cashero.ai.ui.screens.BudgetAlertsScreen
 import org.cashero.ai.ui.screens.DashboardScreen
@@ -180,8 +172,6 @@ fun MainAppScaffold(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val stateHolder = rememberSaveableStateHolder()
-    val backdropLayer = rememberGraphicsLayer()
-    var scaffoldOrigin by remember { mutableStateOf(Offset.Zero) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeSubDest by remember { mutableStateOf<SubDestination?>(null) }
     var showQuickAdd by remember { mutableStateOf(false) }
@@ -395,21 +385,7 @@ fun MainAppScaffold(
 
             Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                 Scaffold(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned { coords ->
-                            scaffoldOrigin = coords.positionInRoot()
-                        }
-                        .drawWithContent {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                backdropLayer.record {
-                                    this@drawWithContent.drawContent()
-                                }
-                                drawLayer(backdropLayer)
-                            } else {
-                                drawContent()
-                            }
-                        },
+                    modifier = Modifier.fillMaxSize(),
                     containerColor = CasheroTheme.colors.bg,
                     contentWindowInsets = WindowInsets.systemBars,
                     snackbarHost = {
@@ -781,7 +757,7 @@ fun MainAppScaffold(
                     }
                 }
 
-                // Floating liquid glass bottom navigation bar with true backdrop blur
+                // Solid elevated floating bottom navigation bar (no blur for 60/120fps scrolling)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !useRail && !imeOpen,
                     enter = slideInVertically(animationSpec = tween(140)) { it } + fadeIn(tween(120)),
@@ -792,8 +768,6 @@ fun MainAppScaffold(
                         tabs = NAV_TABS,
                         selectedIndex = selectedTab,
                         isSubScreen = activeSubDest != null,
-                        backdropLayer = backdropLayer,
-                        scaffoldOrigin = scaffoldOrigin,
                         onSelect = { idx ->
                             viewModel.feedbackEngine.play(FeedbackEffect.TAP)
                             if (selectedTab != idx || activeSubDest != null) {
@@ -926,9 +900,10 @@ fun MainAppScaffold(
             }
         }
 
-        // Automatically trigger the installer once download finishes.
+        // Automatically trigger the installer only when compatible and permitted.
         LaunchedEffect(updateDownloadState) {
             val ready = updateDownloadState as? UpdateDownloadState.ReadyToInstall ?: return@LaunchedEffect
+            if (ready.compatibility !is UpdateCompatibility.Compatible) return@LaunchedEffect
             if (AppUpdateManager.canInstallPackages(context)) {
                 launchApkInstaller(ready.apkPath)
             } else {
@@ -937,15 +912,22 @@ fun MainAppScaffold(
         }
 
         val isDownloading = updateDownloadState is UpdateDownloadState.Downloading
+        val readyCompat = (updateDownloadState as? UpdateDownloadState.ReadyToInstall)?.compatibility
         AlertDialog(
             onDismissRequest = { if (!isDownloading) viewModel.dismissUpdateDialog() },
             shape = RoundedCornerShape(22.dp),
+            containerColor = CasheroTheme.colors.card,
             title = {
                 Column {
                     Text(
                         text = when (updateDownloadState) {
                             is UpdateDownloadState.Downloading -> "Downloading Update"
-                            is UpdateDownloadState.ReadyToInstall -> "Ready to Install"
+                            is UpdateDownloadState.ReadyToInstall -> when (readyCompat) {
+                                is UpdateCompatibility.SignatureMismatch -> "Package Signature Conflict"
+                                is UpdateCompatibility.VersionDowngrade -> "Older Build Detected"
+                                is UpdateCompatibility.InvalidPackage -> "Invalid Update Package"
+                                else -> "Ready to Install"
+                            }
                             is UpdateDownloadState.Error -> "Update Failed"
                             UpdateDownloadState.Idle -> "Update Available"
                         },
@@ -974,18 +956,21 @@ fun MainAppScaffold(
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = CasheroTheme.colors.cardAlt,
+                                    border = BorderStroke(1.dp, CasheroTheme.colors.border),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = update.releaseNotes.take(450),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = CasheroTheme.colors.textSecondary,
-                                        modifier = Modifier.padding(12.dp),
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(max = 260.dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(12.dp),
+                                    ) {
+                                        MarkdownText(markdown = update.releaseNotes)
+                                    }
                                 }
                             }
                             Text(
-                                text = "Downloads the signed APK directly from GitHub, verifies its checksum if available, and starts Android's installer.",
+                                text = "Downloads the signed APK directly from GitHub, verifies its checksum, and removes the old update file once installed.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CasheroTheme.colors.textMuted,
                             )
@@ -1021,20 +1006,84 @@ fun MainAppScaffold(
                             }
                         }
                         is UpdateDownloadState.ReadyToInstall -> {
-                            Text(
-                                text = if (awaitingInstallPermission && !AppUpdateManager.canInstallPackages(context)) {
-                                    "Allow 'Install unknown apps' for Cashero AI, then return and tap Install Now."
-                                } else {
-                                    "Update downloaded and verified. Tap Install Now if the Android installer did not open automatically."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CasheroTheme.colors.textSecondary,
-                            )
+                            when (val compat = dl.compatibility) {
+                                is UpdateCompatibility.SignatureMismatch -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = CasheroTheme.colors.yellow.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, CasheroTheme.colors.yellow.copy(alpha = 0.40f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "Android blocks this update with \"App not installed as package conflicts with an existing package\" because it was signed with a different key than the version currently installed.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = CasheroTheme.colors.textPrimary,
+                                            )
+                                            Text(
+                                                text = "How to fix:\n1. Back up or sync your data first (Settings > Export Backup or Cloud Sync).\n2. Tap Open App Info below and uninstall the current app.\n3. Re-download from GitHub Releases in your browser and install.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = CasheroTheme.colors.textSecondary,
+                                            )
+                                            if (!compat.installedSha1.isNullOrBlank() && !compat.downloadedSha1.isNullOrBlank()) {
+                                                Text(
+                                                    text = "Installed key: ${compat.installedSha1.take(17)}...\nUpdate key: ${compat.downloadedSha1.take(17)}...",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = CasheroTheme.colors.textMuted,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                is UpdateCompatibility.VersionDowngrade -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = CasheroTheme.colors.red.copy(alpha = 0.12f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "The downloaded APK (build ${compat.downloadedVersionCode}) is older than your installed version (build ${compat.installedVersionCode}). Android will not install an older build over a newer one.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = CasheroTheme.colors.red,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
+                                }
+                                is UpdateCompatibility.InvalidPackage -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = CasheroTheme.colors.red.copy(alpha = 0.12f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = compat.reason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = CasheroTheme.colors.red,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
+                                }
+                                UpdateCompatibility.Compatible -> {
+                                    Text(
+                                        text = if (awaitingInstallPermission && !AppUpdateManager.canInstallPackages(context)) {
+                                            "Allow 'Install unknown apps' for Cashero AI, then return and tap Install Now."
+                                        } else {
+                                            "Update downloaded and verified. Tap Install Now if the Android installer did not open automatically. The temporary APK file will be deleted automatically after updating."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CasheroTheme.colors.textSecondary,
+                                    )
+                                }
+                            }
                         }
                         is UpdateDownloadState.Error -> {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = CasheroTheme.colors.red.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, CasheroTheme.colors.red.copy(alpha = 0.30f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
@@ -1079,17 +1128,46 @@ fun MainAppScaffold(
                         }
                     }
                     is UpdateDownloadState.ReadyToInstall -> {
-                        Button(
-                            onClick = { launchApkInstaller(dl.apkPath) },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("update_install_now_btn"),
-                        ) {
-                            Text(
-                                if (awaitingInstallPermission && !AppUpdateManager.canInstallPackages(context))
-                                    "Allow & Install"
-                                else
-                                    "Install Now"
-                            )
+                        when (dl.compatibility) {
+                            is UpdateCompatibility.SignatureMismatch -> {
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(AppUpdateManager.buildAppInfoIntent(context))
+                                        }.onFailure {
+                                            viewModel.notifyUser("Could not open App Info. Uninstall Cashero AI from Android Settings.")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("update_open_app_info_btn"),
+                                ) {
+                                    Text("Open App Info")
+                                }
+                            }
+                            is UpdateCompatibility.VersionDowngrade,
+                            is UpdateCompatibility.InvalidPackage -> {
+                                Button(
+                                    onClick = { viewModel.deleteCachedUpdateApkAndDismiss() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("update_delete_close_btn"),
+                                ) {
+                                    Text("Delete APK")
+                                }
+                            }
+                            UpdateCompatibility.Compatible -> {
+                                Button(
+                                    onClick = { launchApkInstaller(dl.apkPath) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("update_install_now_btn"),
+                                ) {
+                                    Text(
+                                        if (awaitingInstallPermission && !AppUpdateManager.canInstallPackages(context))
+                                            "Allow & Install"
+                                        else
+                                            "Install Now"
+                                    )
+                                }
+                            }
                         }
                     }
                     is UpdateDownloadState.Error -> {
@@ -1104,8 +1182,34 @@ fun MainAppScaffold(
                 }
             },
             dismissButton = {
-                when (updateDownloadState) {
+                when (val dl = updateDownloadState) {
                     is UpdateDownloadState.Downloading -> Unit
+                    is UpdateDownloadState.ReadyToInstall -> {
+                        if (dl.compatibility !is UpdateCompatibility.Compatible) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releasePageUrl)))
+                                        }
+                                    },
+                                ) { Text("Browser") }
+                                TextButton(onClick = { viewModel.deleteCachedUpdateApkAndDismiss() }) { Text("Close") }
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = { viewModel.keepCurrentVersion(update.latestTag) },
+                                    modifier = Modifier.testTag("update_keep_old_btn"),
+                                ) {
+                                    Text("Keep Old")
+                                }
+                                TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                                    Text("Later")
+                                }
+                            }
+                        }
+                    }
                     is UpdateDownloadState.Error -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
@@ -1143,153 +1247,54 @@ private fun SlidingPillBottomBar(
     tabs: List<NavTab>,
     selectedIndex: Int,
     isSubScreen: Boolean,
-    backdropLayer: GraphicsLayer,
-    scaffoldOrigin: Offset,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = CasheroTheme.colors
-    var barOrigin by remember { mutableStateOf(Offset.Zero) }
 
-    val glassBorderBrush = Brush.linearGradient(
-        colors = if (colors.isDark) {
-            listOf(
-                Color.White.copy(alpha = 0.34f),
-                colors.accent.copy(alpha = 0.28f),
-                Color.White.copy(alpha = 0.12f),
-            )
-        } else {
-            listOf(
-                Color.White.copy(alpha = 0.92f),
-                colors.accent.copy(alpha = 0.26f),
-                Color.Black.copy(alpha = 0.10f),
-            )
-        }
-    )
-    val glassTintBrush = Brush.verticalGradient(
-        colors = if (colors.isDark) {
-            listOf(
-                colors.card.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.44f else 0.78f),
-                colors.bg.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.30f else 0.68f),
-            )
-        } else {
-            listOf(
-                Color.White.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.48f else 0.82f),
-                colors.card.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.34f else 0.72f),
-            )
-        }
-    )
-
-    // Floating liquid glass pill container with real-time blurred backdrop content
+    // Clean solid floating pill container without glassmorphism or backdrop blur for crisp 60/120fps scrolling.
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(66.dp)
-            .onGloballyPositioned { coords ->
-                barOrigin = coords.positionInRoot()
-            }
-            .shadow(
-                elevation = if (colors.isDark) 20.dp else 14.dp,
-                shape = CircleShape,
-                ambientColor = if (colors.isDark) Color.Black.copy(alpha = 0.58f) else colors.accent.copy(alpha = 0.16f),
-                spotColor = if (colors.isDark) colors.accent.copy(alpha = 0.26f) else Color.Black.copy(alpha = 0.20f),
-            ),
+            .height(64.dp),
         shape = CircleShape,
-        color = Color.Transparent,
-        border = BorderStroke(1.25.dp, glassBorderBrush),
-        shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
+        color = colors.card,
+        border = BorderStroke(
+            width = if (colors.isHighContrast) 1.5.dp else 1.dp,
+            color = colors.border,
+        ),
+        shadowElevation = if (colors.isDark) 8.dp else 6.dp,
+        tonalElevation = 2.dp,
     ) {
-        Box(modifier = Modifier.fillMaxSize().clip(CircleShape)) {
-            // Real-time blurred snapshot of content scrolling behind the floating bar (Android 12+)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp)
+        ) {
+            val density = LocalDensity.current
+            val tabWidth = maxWidth / tabs.size
+            val tabWidthPx = with(density) { tabWidth.toPx() }
+            val pillProgress by animateFloatAsState(
+                targetValue = selectedIndex.toFloat(),
+                animationSpec = spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "nav_pill_progress"
+            )
+
+            if (!isSubScreen) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
                         .graphicsLayer {
-                            clip = true
-                            renderEffect = BlurEffect(
-                                radiusX = 24f,
-                                radiusY = 24f,
-                                edgeTreatment = TileMode.Mirror,
-                            )
+                            translationX = pillProgress * tabWidthPx
                         }
-                        .drawWithContent {
-                            val dx = -(barOrigin.x - scaffoldOrigin.x)
-                            val dy = -(barOrigin.y - scaffoldOrigin.y)
-                            drawContext.canvas.save()
-                            drawContext.canvas.translate(dx, dy)
-                            drawLayer(backdropLayer)
-                            drawContext.canvas.restore()
-                        }
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(colors.accent.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
                 )
             }
-            // Translucent liquid glass tint overlay
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(glassTintBrush)
-            )
-            // Specular top refraction sheen + subtle bottom inner edge
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(22.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.52f),
-                                Color.Transparent,
-                            )
-                        )
-                    )
-            )
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(4.dp)
-            ) {
-                val density = LocalDensity.current
-                val tabWidth = maxWidth / tabs.size
-                val tabWidthPx = with(density) { tabWidth.toPx() }
-                // GPU-only float animation avoids measure/layout passes on every frame.
-                val pillProgress by animateFloatAsState(
-                    targetValue = selectedIndex.toFloat(),
-                    animationSpec = spring(
-                        dampingRatio = 0.80f,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "nav_pill_progress"
-                )
-
-                // Crisp liquid-glass sliding pill indicator
-                if (!isSubScreen) {
-                    Box(
-                        modifier = Modifier
-                            .graphicsLayer {
-                                translationX = pillProgress * tabWidthPx
-                            }
-                            .width(tabWidth)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = if (colors.isDark) {
-                                        listOf(
-                                            colors.accent.copy(alpha = 0.36f),
-                                            colors.accent.copy(alpha = 0.18f),
-                                        )
-                                    } else {
-                                        listOf(
-                                            colors.accent.copy(alpha = 0.26f),
-                                            colors.accent.copy(alpha = 0.12f),
-                                        )
-                                    }
-                                )
-                            )
-                    )
-                }
 
             Row(modifier = Modifier.fillMaxSize()) {
                 tabs.forEachIndexed { idx, tab ->
@@ -1300,8 +1305,8 @@ private fun SlidingPillBottomBar(
                         label = "nav_tab_color_$idx"
                     )
                     val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.12f else 1.0f,
-                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessHigh),
+                        targetValue = if (selected) 1.08f else 1.0f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessHigh),
                         label = "nav_tab_scale_$idx"
                     )
                     Column(
@@ -1344,5 +1349,4 @@ private fun SlidingPillBottomBar(
             }
         }
     }
-}
 }

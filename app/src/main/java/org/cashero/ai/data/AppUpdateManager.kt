@@ -2,6 +2,8 @@ package org.cashero.ai.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -24,6 +26,9 @@ const val GITHUB_REPO_OWNER = "Achiever10123"
 const val GITHUB_REPO_NAME = "Cashero-app"
 const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
 const val GITHUB_RELEASES_PAGE_URL = "https://github.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
+private const val UPDATES_DIR_NAME = "updates"
+private const val UPDATE_APK_NAME = "cashero-ai-update.apk"
+private const val UPDATE_PART_NAME = "cashero-ai-update.apk.part"
 
 @Serializable
 private data class GitHubAssetJson(
@@ -61,6 +66,19 @@ sealed interface UpdateCheckResult {
     data class Error(val message: String) : UpdateCheckResult
 }
 
+sealed interface UpdateCompatibility {
+    data object Compatible : UpdateCompatibility
+    data class SignatureMismatch(
+        val installedSha1: String?,
+        val downloadedSha1: String?,
+    ) : UpdateCompatibility
+    data class VersionDowngrade(
+        val installedVersionCode: Long,
+        val downloadedVersionCode: Long,
+    ) : UpdateCompatibility
+    data class InvalidPackage(val reason: String) : UpdateCompatibility
+}
+
 sealed interface UpdateDownloadState {
     data object Idle : UpdateDownloadState
     data class Downloading(
@@ -69,7 +87,10 @@ sealed interface UpdateDownloadState {
         val totalBytes: Long,
         val verifying: Boolean = false,
     ) : UpdateDownloadState
-    data class ReadyToInstall(val apkPath: String) : UpdateDownloadState
+    data class ReadyToInstall(
+        val apkPath: String,
+        val compatibility: UpdateCompatibility = UpdateCompatibility.Compatible,
+    ) : UpdateDownloadState
     data class Error(val message: String) : UpdateDownloadState
 }
 
@@ -95,6 +116,9 @@ object AppUpdateManager {
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
                 return@withContext UpdateCheckResult.UpToDate(currentVersionName, "v$currentVersionName")
             }
+            if (code == 403) {
+                return@withContext UpdateCheckResult.Error("GitHub rate limit reached. Please try again in a few minutes.")
+            }
             if (code !in 200..299) {
                 return@withContext UpdateCheckResult.Error("GitHub returned status $code. Try again shortly.")
             }
@@ -108,10 +132,52 @@ object AppUpdateManager {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: java.net.UnknownHostException) {
+            UpdateCheckResult.Error("No internet connection. Connect to the internet and retry.")
+        } catch (e: java.net.SocketTimeoutException) {
+            UpdateCheckResult.Error("Timed out contacting GitHub. Check your connection and retry.")
         } catch (e: Exception) {
             UpdateCheckResult.Error(e.message ?: "Unable to check GitHub for updates right now.")
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    /**
+     * Removes any leftover APK files from previous successful updates or cancelled downloads.
+     */
+    fun cleanupOldUpdateApks(
+        context: Context,
+        currentVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
+    ): Int {
+        val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME)
+        if (!updatesDir.exists()) return 0
+        var deleted = 0
+        updatesDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val lower = file.name.lowercase()
+            val shouldDelete = when {
+                lower.endsWith(".part") || lower.endsWith(".tmp") -> true
+                lower.endsWith(".apk") -> {
+                    val archiveVersion = readArchiveVersionCode(context.packageManager, file)
+                    // Delete once installed (archive <= current), corrupted, or stale (> 7 days).
+                    val ageMs = System.currentTimeMillis() - file.lastModified()
+                    archiveVersion == null || archiveVersion <= currentVersionCode || ageMs > 7L * 24L * 3_600_000L
+                }
+                else -> false
+            }
+            if (shouldDelete && file.delete()) {
+                deleted++
+            }
+        }
+        return deleted
+    }
+
+    fun deleteCachedUpdateApks(context: Context) {
+        val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME)
+        if (!updatesDir.exists()) return
+        updatesDir.listFiles()?.forEach { file ->
+            if (file.isFile) file.delete()
         }
     }
 
@@ -126,15 +192,12 @@ object AppUpdateManager {
             return@withContext Result.failure(IllegalArgumentException("Refusing to download APK from untrusted URL."))
         }
 
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Remove stale APKs before downloading a new build.
-        updatesDir.listFiles()?.forEach { old ->
-            if (old.isFile && old.name.endsWith(".apk", ignoreCase = true)) {
-                old.delete()
-            }
-        }
+        val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME).apply { mkdirs() }
+        // Remove all stale APKs and partial files before starting a fresh download.
+        deleteCachedUpdateApks(context)
 
-        val targetFile = File(updatesDir, "cashero-ai-update.apk")
+        val partFile = File(updatesDir, UPDATE_PART_NAME)
+        val targetFile = File(updatesDir, UPDATE_APK_NAME)
         var connection: HttpURLConnection? = null
         try {
             connection = openFollowingRedirects(downloadUrl)
@@ -147,7 +210,7 @@ object AppUpdateManager {
             var lastReportedMs = 0L
 
             connection.inputStream.use { input ->
-                FileOutputStream(targetFile).use { output ->
+                FileOutputStream(partFile).use { output ->
                     val buffer = ByteArray(16 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
@@ -165,8 +228,8 @@ object AppUpdateManager {
                 }
             }
 
-            if (downloaded <= 0L || !targetFile.exists()) {
-                targetFile.delete()
+            if (downloaded <= 0L || !partFile.exists()) {
+                partFile.delete()
                 return@withContext Result.failure(IllegalStateException("Downloaded APK file was empty."))
             }
 
@@ -174,23 +237,161 @@ object AppUpdateManager {
             if (!checksumUrl.isNullOrBlank() && isAllowedDownloadUrl(checksumUrl)) {
                 onProgress(downloaded, totalBytes.coerceAtLeast(downloaded), true)
                 val expectedHash = fetchSha256(checksumUrl)
-                if (expectedHash != null && !verifyFileSha256(targetFile, expectedHash)) {
-                    targetFile.delete()
-                    return@withContext Result.failure(IllegalStateException("APK checksum verification failed. Please retry."))
+                if (expectedHash != null && !verifyFileSha256(partFile, expectedHash)) {
+                    partFile.delete()
+                    return@withContext Result.failure(
+                        IllegalStateException("APK checksum verification failed. The file may be corrupted, please retry.")
+                    )
                 }
+            }
+
+            if (targetFile.exists()) targetFile.delete()
+            if (!partFile.renameTo(targetFile)) {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
             }
 
             Result.success(targetFile)
         } catch (e: CancellationException) {
+            partFile.delete()
             targetFile.delete()
             throw e
+        } catch (e: java.net.UnknownHostException) {
+            partFile.delete()
+            Result.failure(IllegalStateException("Lost internet connection during download. Please retry."))
+        } catch (e: java.net.SocketTimeoutException) {
+            partFile.delete()
+            Result.failure(IllegalStateException("Download timed out. Please retry on a faster connection."))
         } catch (e: Exception) {
-            targetFile.delete()
+            partFile.delete()
             Result.failure(e)
         } finally {
             connection?.disconnect()
         }
     }
+
+    /**
+     * Checks package name, versionCode, and signing certificate before Android's installer runs,
+     * catching "App not installed as package conflicts with an existing package" proactively.
+     */
+    fun verifyUpdateCompatibility(context: Context, apkFile: File): UpdateCompatibility {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return UpdateCompatibility.InvalidPackage("Downloaded APK file is missing or empty.")
+        }
+        val pm = context.packageManager
+        val signingFlag = getSigningFlags()
+        val archiveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(signingFlag.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, signingFlag)
+            }
+        }.getOrNull() ?: return UpdateCompatibility.InvalidPackage("Could not read APK package metadata.")
+
+        if (archiveInfo.packageName != context.packageName) {
+            return UpdateCompatibility.InvalidPackage(
+                "Package ID mismatch (${archiveInfo.packageName} vs ${context.packageName})."
+            )
+        }
+
+        val installedInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(signingFlag.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, signingFlag)
+            }
+        }.getOrNull() ?: return UpdateCompatibility.Compatible
+
+        val installedCerts = extractCertDigests(installedInfo, "SHA-256")
+        val downloadedCerts = extractCertDigests(archiveInfo, "SHA-256")
+        if (installedCerts.isNotEmpty() && downloadedCerts.isNotEmpty() && installedCerts != downloadedCerts) {
+            return UpdateCompatibility.SignatureMismatch(
+                installedSha1 = extractCertDigests(installedInfo, "SHA-1").firstOrNull()?.formatColonHex(),
+                downloadedSha1 = extractCertDigests(archiveInfo, "SHA-1").firstOrNull()?.formatColonHex(),
+            )
+        }
+
+        val installedVersion = readVersionCode(installedInfo)
+        val downloadedVersion = readVersionCode(archiveInfo)
+        if (downloadedVersion < installedVersion) {
+            return UpdateCompatibility.VersionDowngrade(installedVersion, downloadedVersion)
+        }
+
+        return UpdateCompatibility.Compatible
+    }
+
+    fun getInstalledSigningSha1(context: Context): String? {
+        val pm = context.packageManager
+        val signingFlag = getSigningFlags()
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(signingFlag.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, signingFlag)
+            }
+        }.getOrNull() ?: return null
+        return extractCertDigests(info, "SHA-1").firstOrNull()?.formatColonHex()
+    }
+
+    private fun readArchiveVersionCode(pm: PackageManager, apkFile: File): Long? {
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        }.getOrNull() ?: return null
+        return readVersionCode(info)
+    }
+
+    private fun readVersionCode(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+        else @Suppress("DEPRECATION") info.versionCode.toLong()
+
+    private fun getSigningFlags(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+
+    private fun extractCertDigests(info: PackageInfo, algorithm: String): Set<String> {
+        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            val sigs = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            sigs?.map { it.toByteArray() } ?: emptyList()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.map { it.toByteArray() } ?: emptyList()
+        }
+        return sigBytes.mapNotNull { bytes ->
+            runCatching {
+                MessageDigest.getInstance(algorithm).digest(bytes)
+                    .joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
+    }
+
+    private fun String.formatColonHex(): String =
+        uppercase().chunked(2).joinToString(":")
 
     private fun openFollowingRedirects(startUrl: String, maxRedirects: Int = 5): HttpURLConnection {
         var currentUrl = startUrl
@@ -247,6 +448,12 @@ object AppUpdateManager {
     fun buildInstallUnknownAppsIntent(context: Context): Intent =
         Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun buildAppInfoIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
@@ -324,7 +531,7 @@ object AppUpdateManager {
         val cleanedNotes = release.body
             .replace("\u2014", "-")
             .trim()
-            .take(1200)
+            .take(4000)
 
         return AppUpdateInfo(
             latestTag = release.tag_name.trim(),
