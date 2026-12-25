@@ -66,6 +66,9 @@ class PreferencesRepository(private val context: Context) {
         val GUEST_MODE = booleanPreferencesKey("guest_mode_enabled")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
         val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
+        val TERMS_ACCEPTED = booleanPreferencesKey("terms_accepted")
+        val TERMS_ACCEPTED_AT = longPreferencesKey("terms_accepted_at_millis")
+        val TERMS_ACCEPTED_VERSION = stringPreferencesKey("terms_accepted_version")
     }
 
     val guestMode: Flow<Boolean> = context.casheroDataStore.data.map { prefs ->
@@ -124,6 +127,9 @@ class PreferencesRepository(private val context: Context) {
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
             autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
             dismissedUpdateTag = prefs[Keys.DISMISSED_UPDATE_TAG] ?: "",
+            termsAccepted = prefs[Keys.TERMS_ACCEPTED] ?: false,
+            termsAcceptedAtMillis = prefs[Keys.TERMS_ACCEPTED_AT] ?: 0L,
+            termsAcceptedVersion = prefs[Keys.TERMS_ACCEPTED_VERSION] ?: "",
         )
     }
 
@@ -176,6 +182,14 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setDemoMode(enabled: Boolean) {
         context.casheroDataStore.edit { it[Keys.DEMO_MODE] = enabled }
+    }
+
+    suspend fun acceptTerms(version: String) {
+        context.casheroDataStore.edit {
+            it[Keys.TERMS_ACCEPTED] = true
+            it[Keys.TERMS_ACCEPTED_AT] = System.currentTimeMillis()
+            it[Keys.TERMS_ACCEPTED_VERSION] = version
+        }
     }
 
     suspend fun savePin(hash: String, salt: String, recoveryHash: String) {

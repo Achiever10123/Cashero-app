@@ -48,7 +48,8 @@ class IntelligenceHumorTest {
         assertTrue(summary.joke.isNotBlank())
         assertTrue(summary.joke.contains("delivery driver", ignoreCase = true))
         assertEquals(ExpenseCategory.FOOD.label, summary.topCategory)
-        assertTrue(summary.score in 0..100)
+        val score = summary.score
+        assertTrue(score != null && score in 0..100)
         assertFalse(summary.asPlainText().contains("\u2014"))
     }
 

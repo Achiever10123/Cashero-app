@@ -357,6 +357,9 @@ data class UserSettings(
     val hapticFeedbackEnabled: Boolean = true,
     val autoUpdateEnabled: Boolean = true,
     val dismissedUpdateTag: String = "",
+    val termsAccepted: Boolean = false,
+    val termsAcceptedAtMillis: Long = 0L,
+    val termsAcceptedVersion: String = "",
 )
 
 data class WorkspaceData(

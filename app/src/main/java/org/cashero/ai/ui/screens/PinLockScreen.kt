@@ -26,22 +26,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,11 +62,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.cashero.ai.ui.components.CasheroCard
+import org.cashero.ai.ui.components.CasheroLogoBadge
+import org.cashero.ai.ui.components.CodexGroupedCard
+import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexPrimaryButton
+import org.cashero.ai.ui.components.CodexSoftButton
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
@@ -80,6 +81,7 @@ fun PinLockScreen(
     onBiometricSuccess: () -> Unit = {},
     onRecoverWithPhrase: (String) -> Boolean,
 ) {
+    val c = CasheroTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val feedback = org.cashero.ai.ui.components.LocalFeedback.current
@@ -88,15 +90,12 @@ fun PinLockScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var recoveryMode by remember { mutableStateOf(false) }
     var phraseInput by remember { mutableStateOf("") }
-    var shuffled by remember { mutableStateOf(false) }
     var failedAttempts by remember { mutableIntStateOf(0) }
     var lockoutUntilMs by remember { mutableLongStateOf(0L) }
     var lockoutSecondsLeft by remember { mutableIntStateOf(0) }
     val shakeOffset = remember { Animatable(0f) }
-    val digits = remember(shuffled) {
-        if (shuffled) (0..9).map { it.toString() }.shuffled()
-        else listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
-    }
+    // Always-stable fixed order keypad with no shuffle option.
+    val digits = remember { listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0") }
 
     LaunchedEffect(lockoutUntilMs) {
         while (lockoutUntilMs > System.currentTimeMillis()) {
@@ -138,10 +137,10 @@ fun PinLockScreen(
                             error = errString.toString()
                         }
                     }
-                }
+                },
             )
             val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Cashero AI")
+                .setTitle("Unlock Cashero")
                 .setSubtitle("Use your fingerprint or face to access your finances")
                 .setNegativeButtonText("Use PIN")
                 .build()
@@ -150,9 +149,7 @@ fun PinLockScreen(
     }
 
     LaunchedEffect(canUseBiometric) {
-        if (canUseBiometric) {
-            launchBiometric()
-        }
+        if (canUseBiometric) launchBiometric()
     }
 
     fun appendDigit(d: String) {
@@ -192,9 +189,9 @@ fun PinLockScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CasheroTheme.colors.bg)
+            .background(c.bg)
             .safeDrawingPadding(),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.Center,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -203,22 +200,19 @@ fun PinLockScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(62.dp)
-                    .clip(CircleShape)
-                    .background(CasheroTheme.colors.accent.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Lock, contentDescription = null, tint = CasheroTheme.colors.accent, modifier = Modifier.size(30.dp))
-            }
+            CasheroLogoBadge(size = 64.dp, cornerRadius = 20.dp)
             Spacer(Modifier.height(14.dp))
-            Text("Cashero Secure", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                text = "Unlock Cashero",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = c.textPrimary,
+            )
             Spacer(Modifier.height(4.dp))
             Text(
-                if (recoveryMode) "Enter your 12-word recovery phrase" else "Secure built-in keypad · Enter 4-digit PIN",
+                text = if (recoveryMode) "Enter your 12-word recovery phrase" else "Enter your 4-digit PIN",
                 style = MaterialTheme.typography.bodySmall,
-                color = CasheroTheme.colors.textSecondary
+                color = c.textSecondary,
             )
             Spacer(Modifier.height(22.dp))
 
@@ -230,14 +224,14 @@ fun PinLockScreen(
                     repeat(4) { idx ->
                         val filled = idx < pin.length
                         val dotColor by animateColorAsState(
-                            targetValue = if (filled) CasheroTheme.colors.accent else CasheroTheme.colors.cardAlt,
+                            targetValue = if (filled) c.accent else c.card,
                             animationSpec = tween(durationMillis = 65),
-                            label = "pin_dot_color_$idx"
+                            label = "pin_dot_color_$idx",
                         )
                         val dotScale by animateFloatAsState(
                             targetValue = if (filled) 1.18f else 1.0f,
                             animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessHigh),
-                            label = "pin_dot_scale_$idx"
+                            label = "pin_dot_scale_$idx",
                         )
                         Box(
                             modifier = Modifier
@@ -250,9 +244,9 @@ fun PinLockScreen(
                                 .background(dotColor)
                                 .border(
                                     1.5.dp,
-                                    if (error != null) CasheroTheme.colors.red else CasheroTheme.colors.accent,
-                                    CircleShape
-                                )
+                                    if (error != null) c.red else c.accent,
+                                    CircleShape,
+                                ),
                         )
                     }
                 }
@@ -262,16 +256,14 @@ fun PinLockScreen(
                         "Locked for ${lockoutSecondsLeft}s. Try again shortly."
                     } else error
                     statusMsg?.let {
-                        Text(it, color = CasheroTheme.colors.red, style = MaterialTheme.typography.bodySmall)
+                        Text(it, color = c.red, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
 
-                // Custom Secure Numeric Keypad (never triggers system keyboard)
                 SecureNumericKeypad(
                     digits = digits,
                     showBiometric = canUseBiometric,
-                    shuffled = shuffled,
                     onDigit = { appendDigit(it) },
                     onBackspace = {
                         if (pin.isNotEmpty()) {
@@ -281,42 +273,39 @@ fun PinLockScreen(
                         }
                     },
                     onBiometric = launchBiometric,
-                    onToggleShuffle = { shuffled = !shuffled },
                 )
 
                 Spacer(Modifier.height(12.dp))
                 TextButton(onClick = { recoveryMode = true; error = null }) {
-                    Text("Forgot PIN?")
+                    Text("Forgot PIN?", color = c.accent, fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                CasheroCard(contentPadding = PaddingValues(18.dp)) {
+                CodexGroupedCard(contentPadding = PaddingValues(18.dp)) {
                     OutlinedTextField(
                         value = phraseInput,
                         onValueChange = { phraseInput = it; error = null },
                         label = { Text("12-word recovery phrase") },
                         minLines = 3,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     error?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(it, color = CasheroTheme.colors.red, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(8.dp))
+                        CodexHintBox(text = it, isWarning = true)
                     }
                     Spacer(Modifier.height(14.dp))
-                    Button(
+                    CodexPrimaryButton(
+                        text = "Verify & reset PIN",
                         onClick = {
                             if (!onRecoverWithPhrase(phraseInput)) {
                                 error = "Recovery phrase did not match."
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) { Text("Verify & Reset PIN") }
-                    TextButton(
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CodexSoftButton(
+                        text = "Back to keypad",
                         onClick = { recoveryMode = false; error = null },
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    ) {
-                        Text("Back to Keypad")
-                    }
+                    )
                 }
             }
         }
@@ -327,12 +316,11 @@ fun PinLockScreen(
 fun SecureNumericKeypad(
     digits: List<String> = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
     showBiometric: Boolean = false,
-    shuffled: Boolean = false,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onBiometric: () -> Unit = {},
-    onToggleShuffle: (() -> Unit)? = null,
 ) {
+    val c = CasheroTheme.colors
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -356,7 +344,8 @@ fun SecureNumericKeypad(
             if (showBiometric) {
                 Surface(
                     shape = CircleShape,
-                    color = CasheroTheme.colors.accent.copy(alpha = 0.14f),
+                    color = c.cardHigh,
+                    border = if (c.isHighContrast) BorderStroke(1.dp, c.accent) else null,
                     modifier = Modifier
                         .size(68.dp)
                         .clip(CircleShape)
@@ -367,27 +356,8 @@ fun SecureNumericKeypad(
                         Icon(
                             Icons.Rounded.Fingerprint,
                             contentDescription = "Unlock with biometrics",
-                            tint = CasheroTheme.colors.accent,
+                            tint = c.accent,
                             modifier = Modifier.size(30.dp),
-                        )
-                    }
-                }
-            } else if (onToggleShuffle != null) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (shuffled) CasheroTheme.colors.accent.copy(alpha = 0.16f) else CasheroTheme.colors.cardAlt,
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(CircleShape)
-                        .clickable { onToggleShuffle() }
-                        .testTag("pin_shuffle_btn"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.Shuffle,
-                            contentDescription = "Scramble keypad",
-                            tint = if (shuffled) CasheroTheme.colors.accent else CasheroTheme.colors.textSecondary,
-                            modifier = Modifier.size(24.dp),
                         )
                     }
                 }
@@ -399,7 +369,8 @@ fun SecureNumericKeypad(
 
             Surface(
                 shape = CircleShape,
-                color = CasheroTheme.colors.cardAlt,
+                color = c.cardAlt,
+                border = BorderStroke(1.dp, c.border),
                 modifier = Modifier
                     .size(68.dp)
                     .clip(CircleShape)
@@ -410,17 +381,10 @@ fun SecureNumericKeypad(
                     Icon(
                         Icons.AutoMirrored.Rounded.Backspace,
                         contentDescription = "Backspace",
-                        tint = CasheroTheme.colors.textPrimary,
+                        tint = c.textPrimary,
                         modifier = Modifier.size(24.dp),
                     )
                 }
-            }
-        }
-        if (showBiometric && onToggleShuffle != null) {
-            TextButton(onClick = onToggleShuffle) {
-                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (shuffled) "Standard order" else "Scramble keypad")
             }
         }
     }
@@ -431,17 +395,18 @@ private fun KeypadDigitButton(
     digit: String,
     onClick: () -> Unit,
 ) {
+    val c = CasheroTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1.0f,
+        targetValue = if (pressed) 0.92f else 1.0f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessHigh),
-        label = "keypad_scale_$digit"
+        label = "keypad_scale_$digit",
     )
     Surface(
         shape = CircleShape,
-        color = if (pressed) CasheroTheme.colors.accent.copy(alpha = 0.16f) else CasheroTheme.colors.card,
-        border = BorderStroke(1.dp, if (pressed) CasheroTheme.colors.accent else CasheroTheme.colors.border),
+        color = if (pressed) c.cardHigh else c.card,
+        border = BorderStroke(1.dp, if (pressed) c.accent else c.border),
         modifier = Modifier
             .size(68.dp)
             .graphicsLayer {
@@ -452,16 +417,19 @@ private fun KeypadDigitButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
             )
             .testTag("pin_key_$digit"),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text = digit,
-                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontFeatureSettings = "tnum",
+                ),
                 fontWeight = FontWeight.SemiBold,
-                color = CasheroTheme.colors.textPrimary,
+                color = if (pressed) c.accent else c.textPrimary,
             )
         }
     }
@@ -472,70 +440,85 @@ fun RecoveryPhraseOverlay(
     words: List<String>,
     onConfirmed: () -> Unit,
 ) {
+    val c = CasheroTheme.colors
     var saved by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CasheroTheme.colors.bg)
+            .background(c.bg)
             .safeDrawingPadding(),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.Center,
     ) {
-        CasheroCard(
-            modifier = Modifier.widthIn(max = 460.dp).padding(20.dp),
-            contentPadding = PaddingValues(20.dp)
+        Column(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Save Your Recovery Phrase", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "This is the ONLY way to recover access if you forget your PIN. Write these 12 words down offline.",
-                style = MaterialTheme.typography.bodySmall,
-                color = CasheroTheme.colors.textSecondary
-            )
-            Spacer(Modifier.height(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                words.chunked(2).forEachIndexed { rowIdx, pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEachIndexed { colIdx, word ->
-                            val num = rowIdx * 2 + colIdx + 1
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = CasheroTheme.colors.cardAlt,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    "$num. $word",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                )
+            CodexGroupedCard(contentPadding = PaddingValues(20.dp)) {
+                Text(
+                    "Save your recovery phrase",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary,
+                )
+                Spacer(Modifier.height(10.dp))
+                CodexHintBox(
+                    text = "This is the only way to reset your PIN on this phone. Write these 12 words down offline.",
+                    isWarning = true,
+                    icon = Icons.Rounded.WarningAmber,
+                )
+                Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    words.chunked(2).forEachIndexed { rowIdx, pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEachIndexed { colIdx, word ->
+                                val num = rowIdx * 2 + colIdx + 1
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = c.cardAlt,
+                                    border = BorderStroke(1.dp, c.border),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        "$num. $word",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = c.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+                Spacer(Modifier.height(14.dp))
+                CodexSoftButton(
+                    text = "Copy phrase",
+                    icon = Icons.Rounded.ContentCopy,
+                    onClick = { clipboard.setText(AnnotatedString(words.joinToString(" "))) },
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { saved = !saved },
+                ) {
+                    Checkbox(checked = saved, onCheckedChange = { saved = it })
+                    Text(
+                        "I saved my recovery phrase safely",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textPrimary,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                CodexPrimaryButton(
+                    text = "Continue",
+                    enabled = saved,
+                    onClick = onConfirmed,
+                )
             }
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = { clipboard.setText(AnnotatedString(words.joinToString(" "))) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Copy Phrase")
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = saved, onCheckedChange = { saved = it })
-                Text("I have saved my recovery phrase safely", style = MaterialTheme.typography.bodySmall)
-            }
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = onConfirmed,
-                enabled = saved,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) { Text("Continue") }
         }
     }
 }

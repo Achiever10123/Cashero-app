@@ -42,6 +42,8 @@ import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.widget.CasheroSummaryWidget
 import org.cashero.ai.domain.AppNotification
 import org.cashero.ai.domain.AssistantMessage
+import org.cashero.ai.domain.BackupPreviewSummary
+import org.cashero.ai.domain.CasheroBackup
 import org.cashero.ai.domain.Client
 import org.cashero.ai.domain.CsvAndBackupUtils
 import org.cashero.ai.domain.DailyQuote
@@ -67,6 +69,20 @@ import org.cashero.ai.domain.SavingsGoal
 import org.cashero.ai.domain.UserSettings
 import org.cashero.ai.domain.WorkspaceData
 import java.time.LocalDate
+
+data class PendingRestoreState(
+    val backup: CasheroBackup,
+    val summary: BackupPreviewSummary,
+)
+
+data class PendingCsvImportState(
+    val totalParsed: Int,
+    val toAdd: List<Expense>,
+    val duplicateCount: Int,
+    val ignoredCredits: Int,
+    val errorCount: Int,
+    val sampleErrors: List<String>,
+)
 
 data class CasheroUiState(
     val isLoaded: Boolean = false,
@@ -147,6 +163,12 @@ class CasheroViewModel(
     val updateStatusMessage: StateFlow<String?> = _updateStatusMessage
     private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
     val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState
+
+    private val _pendingRestore = MutableStateFlow<PendingRestoreState?>(null)
+    val pendingRestore: StateFlow<PendingRestoreState?> = _pendingRestore
+    private val _pendingCsvImport = MutableStateFlow<PendingCsvImportState?>(null)
+    val pendingCsvImport: StateFlow<PendingCsvImportState?> = _pendingCsvImport
+    private val recurringLogInFlight = mutableSetOf<String>()
 
     private var lastAlertedPeriodKey: String = ""
     private var lastWidgetSignature: String = ""
@@ -449,7 +471,7 @@ class CasheroViewModel(
                 if (!settings.demoMode) {
                     viewModelScope.launch(Dispatchers.IO) {
                         val monthSpent = FinanceEngine.monthExpenses(workspace, activeMonth).sumOf { it.amountMinor }
-                        val widgetSig = "$activeMonth|$monthSpent|${settings.monthlyBudgetMinor}|${settings.currency}"
+                        val widgetSig = "$activeMonth|$monthSpent|${settings.monthlyBudgetMinor}|${settings.currency}|${settings.hideBalances}"
                         if (widgetSig != lastWidgetSignature) {
                             lastWidgetSignature = widgetSig
                             CasheroSummaryWidget.updateSummary(
@@ -458,6 +480,7 @@ class CasheroViewModel(
                                 monthlyBudgetMinor = settings.monthlyBudgetMinor,
                                 currency = settings.currency,
                                 monthKey = activeMonth,
+                                hideBalances = settings.hideBalances,
                             )
                         }
                     }
@@ -1496,27 +1519,37 @@ class CasheroViewModel(
         }
     }
 
-    fun logRecurringNow(rule: RecurringRule) {
+    fun logRecurringNow(rule: RecurringRule, forceRepeat: Boolean = false) {
+        val currentKey = MoneyUtils.currentMonthKey()
+        if (!forceRepeat && rule.lastLoggedMonthKey == currentKey) {
+            emitMessage("${rule.name} was already logged for ${MoneyUtils.monthLabel(currentKey)}.")
+            return
+        }
+        if (!recurringLogInFlight.add(rule.id)) return
         viewModelScope.launch {
-            val today = MoneyUtils.todayIso()
-            val demo = isDemo()
-            val expense = Expense(
-                id = FinanceEngine.newId(),
-                amountMinor = rule.amountMinor,
-                currency = rule.currency,
-                category = rule.category,
-                date = today,
-                note = rule.name,
-                tags = listOf("recurring"),
-                recurringId = rule.id,
-                demo = demo,
-            )
-            val updatedRule = rule.copy(lastLoggedMonthKey = MoneyUtils.currentMonthKey())
-            repository.saveExpense(expense, demo)
-            repository.saveRecurring(updatedRule, demo)
-            mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
-            mirrorToCloud(demo) { cloudSync.pushRecurring(updatedRule) }
-            emitMessage("Logged ${rule.name}.")
+            try {
+                val today = MoneyUtils.todayIso()
+                val demo = isDemo()
+                val expense = Expense(
+                    id = FinanceEngine.newId(),
+                    amountMinor = rule.amountMinor,
+                    currency = rule.currency,
+                    category = rule.category,
+                    date = today,
+                    note = rule.name,
+                    tags = listOf("recurring"),
+                    recurringId = rule.id,
+                    demo = demo,
+                )
+                val updatedRule = rule.copy(lastLoggedMonthKey = currentKey)
+                repository.saveExpense(expense, demo)
+                repository.saveRecurring(updatedRule, demo)
+                mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
+                mirrorToCloud(demo) { cloudSync.pushRecurring(updatedRule) }
+                emitMessage("Logged ${rule.name}.")
+            } finally {
+                recurringLogInFlight.remove(rule.id)
+            }
         }
     }
 
@@ -1930,64 +1963,107 @@ class CasheroViewModel(
         viewModelScope.launch { repository.clearNotifications(isDemo()) }
     }
 
-    // ─── CSV Import / JSON Backup Restore ──────────────────────────
-    fun importCsvText(csvContent: String) {
+    // ─── CSV Import / JSON Backup Restore (with Preview Gates) ─────
+    fun stageCsvImport(csvContent: String) {
         if (isDemo()) {
             emitMessage("Exit demo mode before importing CSV files.")
             return
         }
-        val result = CsvAndBackupUtils.parseTransactionCsv(csvContent, currency())
-        if (result.expenses.isEmpty()) {
-            emitMessage(result.errors.firstOrNull() ?: "No valid expenses found in CSV.")
-            return
-        }
-        val existingKeys = uiState.value.workspace.expenses.map {
-            "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}"
-        }.toSet()
-        val unique = result.expenses.filter {
-            "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}" !in existingKeys
-        }
-        viewModelScope.launch {
-            if (unique.isNotEmpty()) {
-                repository.saveExpenses(unique, isDemo = false)
-                unique.forEach { expense ->
-                    mirrorToCloud(demo = false) { cloudSync.pushExpense(expense) }
-                }
+        viewModelScope.launch(Dispatchers.Default) {
+            val result = CsvAndBackupUtils.parseTransactionCsv(csvContent, currency())
+            if (result.expenses.isEmpty()) {
+                emitMessage(result.errors.firstOrNull() ?: "No valid expenses found in CSV.")
+                return@launch
             }
-            val skipped = result.expenses.size - unique.size
-            emitMessage("Imported ${unique.size} expenses (${skipped} duplicates skipped, ${result.ignoredCount} credits ignored).")
+            val existingKeys = uiState.value.workspace.expenses.map {
+                val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
+                "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey"
+            }.toSet()
+            val unique = result.expenses.filter {
+                val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
+                "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey" !in existingKeys
+            }
+            val duplicates = result.expenses.size - unique.size
+            _pendingCsvImport.value = PendingCsvImportState(
+                totalParsed = result.expenses.size,
+                toAdd = unique,
+                duplicateCount = duplicates,
+                ignoredCredits = result.ignoredCount,
+                errorCount = result.errors.size,
+                sampleErrors = result.errors.take(4),
+            )
         }
     }
 
-    fun restoreBackupJson(jsonContent: String) {
+    fun dismissCsvImportPreview() {
+        _pendingCsvImport.value = null
+    }
+
+    fun confirmPendingCsvImport() {
+        val pending = _pendingCsvImport.value ?: return
+        _pendingCsvImport.value = null
+        viewModelScope.launch {
+            if (pending.toAdd.isNotEmpty()) {
+                repository.saveExpenses(pending.toAdd, isDemo = false)
+                pending.toAdd.forEach { expense ->
+                    mirrorToCloud(demo = false) { cloudSync.pushExpense(expense) }
+                }
+            }
+            emitMessage("Imported ${pending.toAdd.size} expenses (${pending.duplicateCount} duplicates skipped, ${pending.ignoredCredits} credits ignored).")
+        }
+    }
+
+    fun importCsvText(csvContent: String) {
+        stageCsvImport(csvContent)
+    }
+
+    fun stageBackupRestore(jsonContent: String) {
         if (isDemo()) {
             emitMessage("Exit demo mode before restoring a backup.")
             return
         }
-        val parsed = CsvAndBackupUtils.parseBackupJson(jsonContent)
-        parsed.onSuccess { backup ->
-            viewModelScope.launch {
-                repository.restoreFromBackup(backup)
-                preferences.restoreFinancialSettings(
-                    currency = backup.currency,
-                    profile = backup.profile,
-                    monthlyBudgetMinor = backup.monthlyBudgetMinor,
-                    taxReserveRate = backup.taxReserveRate,
-                    taxPaidMinor = backup.taxPaidMinor,
-                    includeExpectedTaxIncome = backup.includeExpectedTaxIncome,
-                    emergencyFundMonthlyTargetMinor = backup.emergencyFundMonthlyTargetMinor,
-                    categoryBudgets = backup.categoryBudgets,
-                )
-                val restoredWorkspace = repository.observeWorkspace(isDemo = false).first()
-                val restoredSettings = preferences.settings.first()
-                mirrorToCloud(demo = false) {
-                    cloudSync.uploadLocalWorkspace(restoredWorkspace, restoredSettings)
-                }
-                emitMessage("Backup restored successfully.")
+        viewModelScope.launch(Dispatchers.Default) {
+            val parsed = CsvAndBackupUtils.parseBackupJson(jsonContent)
+            parsed.onSuccess { backup ->
+                val summary = CsvAndBackupUtils.previewBackup(backup)
+                _pendingRestore.value = PendingRestoreState(backup = backup, summary = summary)
+            }.onFailure {
+                emitMessage("Invalid backup JSON file.")
             }
-        }.onFailure {
-            emitMessage("Invalid backup JSON file.")
         }
+    }
+
+    fun dismissRestorePreview() {
+        _pendingRestore.value = null
+    }
+
+    fun confirmPendingRestore() {
+        val pending = _pendingRestore.value ?: return
+        _pendingRestore.value = null
+        val backup = pending.backup
+        viewModelScope.launch {
+            repository.restoreFromBackup(backup)
+            preferences.restoreFinancialSettings(
+                currency = backup.currency,
+                profile = backup.profile,
+                monthlyBudgetMinor = backup.monthlyBudgetMinor,
+                taxReserveRate = backup.taxReserveRate,
+                taxPaidMinor = backup.taxPaidMinor,
+                includeExpectedTaxIncome = backup.includeExpectedTaxIncome,
+                emergencyFundMonthlyTargetMinor = backup.emergencyFundMonthlyTargetMinor,
+                categoryBudgets = backup.categoryBudgets,
+            )
+            val restoredWorkspace = repository.observeWorkspace(isDemo = false).first()
+            val restoredSettings = preferences.settings.first()
+            mirrorToCloud(demo = false) {
+                cloudSync.uploadLocalWorkspace(restoredWorkspace, restoredSettings)
+            }
+            emitMessage("Backup restored successfully.")
+        }
+    }
+
+    fun restoreBackupJson(jsonContent: String) {
+        stageBackupRestore(jsonContent)
     }
 
     fun buildBackupJson(): String =

@@ -12,14 +12,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -31,14 +34,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CurrencyExchange
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,9 +57,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -74,6 +75,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +92,19 @@ import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.domain.Project
 import org.cashero.ai.domain.SupportedCurrency
 import org.cashero.ai.domain.WalletType
+import org.cashero.ai.ui.components.CodexArtBanner
+import org.cashero.ai.ui.components.CodexBadgeTone
+import org.cashero.ai.ui.components.CodexDatePickerDialog
+import org.cashero.ai.ui.components.CodexGroupedCard
+import org.cashero.ai.ui.components.CodexHeroCard
+import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexLineRow
+import org.cashero.ai.ui.components.CodexPillChip
+import org.cashero.ai.ui.components.CodexPrimaryButton
+import org.cashero.ai.ui.components.CodexSegmentedControl
+import org.cashero.ai.ui.components.CodexSoftButton
 import org.cashero.ai.ui.theme.CasheroTheme
+import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 import java.io.File
 import kotlin.math.roundToLong
 
@@ -122,7 +136,13 @@ fun QuickAddSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val baseCurrency = SupportedCurrency.fromCode(currencyCode)
+
+    // Codex order: 0 = Manual, 1 = Smart entry, 2 = Scan
     var tabIndex by remember { mutableIntStateOf(if (startWithScan) 2 else 0) }
+    var reviewing by remember { mutableStateOf(false) }
+    var showFxPanel by remember { mutableStateOf(false) }
+    var showSplitPanel by remember { mutableStateOf(false) }
+    var showRepeatPanel by remember { mutableStateOf(false) }
 
     var nlpText by remember { mutableStateOf("") }
     var voiceError by remember { mutableStateOf<String?>(null) }
@@ -131,13 +151,17 @@ fun QuickAddSheet(
     var entryCurrMenuOpen by remember { mutableStateOf(false) }
     var fxRates by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     var fxLoading by remember { mutableStateOf(false) }
+    var fxFailed by remember { mutableStateOf(false) }
+    var fxRetryKey by remember { mutableIntStateOf(0) }
 
     var splitEnabled by remember { mutableStateOf(false) }
     var splitCount by remember { mutableIntStateOf(2) }
     var splitParticipants by remember { mutableStateOf("") }
 
     var category by remember { mutableStateOf(ExpenseCategory.FOOD.label) }
+    var categoryMenuOpen by remember { mutableStateOf(false) }
     var wallet by remember { mutableStateOf(WalletType.CASH.label) }
+    var walletMenuOpen by remember { mutableStateOf(false) }
     var date by remember { mutableStateOf(MoneyUtils.todayIso()) }
     var note by remember { mutableStateOf("") }
     var tags by remember { mutableStateOf("") }
@@ -145,40 +169,107 @@ fun QuickAddSheet(
     var selectedStreamId by remember { mutableStateOf<String?>(null) }
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
     var projectMenuOpen by remember { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var inlineError by remember { mutableStateOf<String?>(null) }
 
     var scanning by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
-    var scanSuccess by remember { mutableStateOf<String?>(null) }
     var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
 
     val entryCurrency = SupportedCurrency.fromCode(entryCurrencyCode)
 
-    LaunchedEffect(entryCurrencyCode, baseCurrency.code) {
-        if (entryCurrencyCode != baseCurrency.code && fxRates.isEmpty()) {
+    LaunchedEffect(entryCurrencyCode, baseCurrency.code, fxRetryKey) {
+        if (entryCurrencyCode != baseCurrency.code && (fxRates.isEmpty() || fxRetryKey > 0)) {
             fxLoading = true
-            fxRates = ExchangeRateService.fetchRates(baseCurrency.code).getOrDefault(emptyMap())
+            fxFailed = false
+            val res = ExchangeRateService.fetchRates(baseCurrency.code)
+            if (res.isSuccess) {
+                fxRates = res.getOrDefault(emptyMap())
+                fxFailed = false
+            } else {
+                fxRates = emptyMap()
+                fxFailed = true
+            }
             fxLoading = false
         }
     }
 
-    val liveRate = remember(entryCurrencyCode, baseCurrency.code, fxRates) {
-        ExchangeRateService.rateBetween(entryCurrencyCode, baseCurrency.code, baseCurrency.code, fxRates) ?: 1.0
+    val isForeignCurrency = entryCurrencyCode != baseCurrency.code
+    val liveRate: Double? = remember(entryCurrencyCode, baseCurrency.code, fxRates) {
+        if (!isForeignCurrency) 1.0
+        else ExchangeRateService.rateBetween(entryCurrencyCode, baseCurrency.code, baseCurrency.code, fxRates)
     }
 
-    val convertedMinor = remember(amount, entryCurrencyCode, baseCurrency.code, liveRate) {
-        val rawMinor = MoneyUtils.toMinorUnits(amount, entryCurrencyCode) ?: return@remember null
-        MoneyUtils.convertMinor(rawMinor, entryCurrencyCode, baseCurrency.code, liveRate)
+    val rawInputMinor = remember(amount, entryCurrencyCode) {
+        MoneyUtils.toMinorUnits(amount, entryCurrencyCode)
     }
-
+    val convertedMinor = remember(rawInputMinor, entryCurrencyCode, baseCurrency.code, liveRate) {
+        val raw = rawInputMinor ?: return@remember null
+        val rate = liveRate ?: return@remember null
+        MoneyUtils.convertMinor(raw, entryCurrencyCode, baseCurrency.code, rate)
+    }
     val finalShareMinor = remember(convertedMinor, splitEnabled, splitCount) {
         val base = convertedMinor ?: return@remember null
         if (splitEnabled && splitCount > 1) (base.toDouble() / splitCount.toDouble()).roundToLong() else base
+    }
+    val learnedSuggestion = remember(note, existingExpenses) {
+        FinanceEngine.getLearnedCategorySuggestion(existingExpenses, note)
+    }
+
+    fun proceedToReview() {
+        inlineError = null
+        if (rawInputMinor == null || rawInputMinor <= 0L) {
+            inlineError = "Enter an amount above zero."
+            return
+        }
+        if (isForeignCurrency && (liveRate == null || fxLoading)) {
+            inlineError = "Wait for a verified rate or switch back to ${baseCurrency.code}."
+            return
+        }
+        reviewing = true
+    }
+
+    fun submitFinalExpense() {
+        val saveMinor = finalShareMinor ?: return
+        val submitAmount = if (isForeignCurrency || splitEnabled) {
+            MoneyUtils.minorToPlainInput(saveMinor, baseCurrency.code)
+        } else amount
+        val submitNote = buildString {
+            append(note.trim())
+            if (isForeignCurrency) {
+                if (isNotEmpty()) append(" ")
+                append("(${entryCurrency.symbol}${amount.trim()} $entryCurrencyCode)")
+            }
+            if (splitEnabled && splitCount > 1) {
+                if (isNotEmpty()) append(" · ")
+                append("Split 1/$splitCount")
+            }
+        }
+        val submitTags = if (splitEnabled && !tags.contains("split", ignoreCase = true)) {
+            if (tags.isBlank()) "split" else "$tags, split"
+        } else tags
+        val owedMinor = if (splitEnabled && splitCount > 1 && convertedMinor != null) {
+            (convertedMinor - saveMinor).coerceAtLeast(0L)
+        } else 0L
+        onAddExpense(
+            submitAmount,
+            category,
+            date,
+            submitNote,
+            submitTags,
+            recurring,
+            selectedStreamId,
+            selectedProjectId,
+            wallet,
+            if (splitEnabled) splitParticipants.trim() else "",
+            owedMinor,
+        )
+        onDismiss()
     }
 
     fun processBitmap(bitmap: Bitmap) {
         scanning = true
         scanError = null
-        scanSuccess = null
         scope.launch {
             val res = onScanReceipt(bitmap)
             scanning = false
@@ -190,23 +281,22 @@ fun QuickAddSheet(
                 category = r.category
                 date = r.date
                 note = r.note
-                scanSuccess = "Scanned ${r.merchant.ifBlank { "receipt" }} (${MoneyUtils.formatMinor(r.amountMinor, entryCurrencyCode)}) — review & save."
-                tabIndex = 1
+                if (r.amountMinor > 0L) {
+                    reviewing = true
+                } else {
+                    tabIndex = 0
+                }
             }.onFailure { err ->
-                scanError = err.message ?: "Failed to scan receipt. Try a clearer photo."
+                scanError = err.message ?: "We could not read the receipt clearly. Try a sharper photo or enter it manually."
             }
         }
     }
 
     fun decodeUriToBitmap(uri: Uri): Bitmap? = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
-        }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
     }.getOrNull()
 
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicture()
-    ) { ok ->
+    val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = pendingCaptureUri
         if (ok && uri != null) {
             scope.launch {
@@ -224,20 +314,18 @@ fun QuickAddSheet(
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             pendingCaptureUri = uri
             takePictureLauncher.launch(uri)
-        }.onFailure {
-            scanError = "Unable to open camera."
-        }
+        }.onFailure { scanError = "Unable to open camera." }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) launchCameraCapture()
-        else scanError = "Camera permission denied. You can still pick a receipt from Gallery."
+        else scanError = "Camera permission denied. You can still pick a photo from Gallery."
     }
 
     val galleryPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
+        ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
@@ -249,7 +337,7 @@ fun QuickAddSheet(
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data
@@ -261,14 +349,15 @@ fun QuickAddSheet(
                 voiceError = null
                 nlpText = spoken
                 val parsed = IntelligenceEngine.parseQuickAddNlp(spoken, baseCurrency.code)
-                if (parsed.amountMinor != null) {
+                if (parsed.amountMinor != null && parsed.amountMinor > 0L) {
                     entryCurrencyCode = baseCurrency.code
                     amount = MoneyUtils.minorToPlainInput(parsed.amountMinor, baseCurrency.code)
+                    category = parsed.category
+                    note = parsed.note
+                    date = parsed.date
+                    tags = parsed.tags.joinToString(", ")
+                    reviewing = true
                 }
-                category = parsed.category
-                note = parsed.note
-                date = parsed.date
-                tags = parsed.tags.joinToString(", ")
             }
         }
     }
@@ -277,22 +366,25 @@ fun QuickAddSheet(
         runCatching {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Say e.g. spent 24 on lunch yesterday")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Say e.g. spent 2500 on lunch")
             }
             voiceLauncher.launch(intent)
-        }.onFailure {
-            voiceError = "Voice recognition is unavailable on this device."
-        }
+        }.onFailure { voiceError = "Voice recognition is unavailable on this device." }
     }
 
-    val learnedSuggestion = remember(note, existingExpenses) {
-        FinanceEngine.getLearnedCategorySuggestion(existingExpenses, note)
+    if (showDatePicker) {
+        CodexDatePickerDialog(
+            initialIsoDate = date,
+            onDateSelected = { date = it },
+            onDismiss = { showDatePicker = false },
+        )
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = CasheroTheme.colors.card,
+        containerColor = CasheroTheme.colors.bg,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
     ) {
         Column(
             modifier = Modifier
@@ -300,440 +392,629 @@ fun QuickAddSheet(
                 .imePadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
         ) {
+            // Minimal Codex header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Rounded.Bolt,
-                        contentDescription = null,
-                        tint = CasheroTheme.colors.accent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Quick Add Expense",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = CasheroTheme.colors.textPrimary,
-                    )
-                }
+                Text(
+                    text = when {
+                        reviewing -> "Check expense"
+                        isForeignCurrency && liveRate == null && !fxLoading -> "Rate unavailable"
+                        else -> "Quick Add"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = CasheroTheme.colors.textPrimary,
+                )
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = CasheroTheme.colors.textMuted)
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = CasheroTheme.colors.textSecondary)
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-            TabRow(
-                selectedTabIndex = tabIndex,
-                containerColor = CasheroTheme.colors.cardAlt,
-                contentColor = CasheroTheme.colors.accent,
-            ) {
-                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Smart Parse") })
-                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Manual") })
-                Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("Scan AI") })
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            scanSuccess?.let {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = CasheroTheme.colors.green.copy(alpha = 0.14f),
-                    modifier = Modifier.fillMaxWidth()
+            if (reviewing) {
+                val saveMinor = finalShareMinor ?: 0L
+                val formattedSave = MoneyUtils.formatMinor(saveMinor, baseCurrency.code)
+                CodexHeroCard(
+                    eyebrow = "You're recording",
+                    primaryValue = formattedSave,
+                    subtitle = note.ifBlank { category },
+                )
+                CodexGroupedCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 ) {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.green, modifier = Modifier.padding(10.dp))
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-
-            if (tabIndex == 2) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = CasheroTheme.colors.cardAlt,
-                    border = BorderStroke(1.dp, CasheroTheme.colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            "Scan a receipt or invoice with Gemini Vision to auto-fill vendor, total, currency, date, and category.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CasheroTheme.colors.textSecondary,
+                    CodexLineRow(
+                        icon = Icons.Rounded.CalendarMonth,
+                        title = "Transaction date",
+                        subtitle = date,
+                        badgeTone = CodexBadgeTone.MINT,
+                        showDividerBelow = true,
+                    )
+                    CodexLineRow(
+                        icon = Icons.Rounded.AccountBalanceWallet,
+                        title = "Category and wallet",
+                        subtitle = "$category · $wallet",
+                        badgeTone = CodexBadgeTone.PEACH,
+                        showDividerBelow = isForeignCurrency || splitEnabled || recurring.isNotBlank(),
+                    )
+                    if (isForeignCurrency && liveRate != null) {
+                        CodexLineRow(
+                            icon = Icons.Rounded.CurrencyExchange,
+                            title = "Converted from $entryCurrencyCode",
+                            subtitle = "${entryCurrency.symbol}${amount.trim()} at rate ${"%.4f".format(liveRate)}",
+                            badgeTone = CodexBadgeTone.LAVENDER,
+                            showDividerBelow = splitEnabled || recurring.isNotBlank(),
                         )
-                        if (scanning) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), color = CasheroTheme.colors.accent)
-                            Text("Reading receipt…", style = MaterialTheme.typography.labelMedium, color = CasheroTheme.colors.accent)
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = {
-                                        val granted = ContextCompat.checkSelfPermission(
-                                            context, Manifest.permission.CAMERA
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (granted) launchCameraCapture()
-                                        else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                    },
-                                    modifier = Modifier.weight(1f).testTag("scan_camera_btn"),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Camera")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        galleryPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f).testTag("scan_gallery_btn"),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Gallery")
+                    }
+                    if (splitEnabled && convertedMinor != null) {
+                        val owed = (convertedMinor - saveMinor).coerceAtLeast(0L)
+                        CodexLineRow(
+                            icon = Icons.Rounded.Group,
+                            title = "Split $splitCount ways",
+                            subtitle = "Total ${MoneyUtils.formatMinor(convertedMinor, baseCurrency.code)} · Owed ${MoneyUtils.formatMinor(owed, baseCurrency.code)}",
+                            badgeTone = CodexBadgeTone.LAVENDER,
+                            showDividerBelow = recurring.isNotBlank(),
+                        )
+                    }
+                    if (recurring.isNotBlank()) {
+                        CodexLineRow(
+                            icon = Icons.Rounded.Repeat,
+                            title = "Repeats $recurring",
+                            subtitle = "Added to your recurring bills",
+                            badgeTone = CodexBadgeTone.MINT,
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CodexPrimaryButton(
+                        text = "Save $formattedSave",
+                        onClick = { submitFinalExpense() },
+                        modifier = Modifier.testTag("quick_add_submit_btn"),
+                    )
+                    CodexSoftButton(
+                        text = "Edit amount",
+                        onClick = { reviewing = false },
+                    )
+                }
+                return@Column
+            }
+
+            // Dedicated FX unavailable recovery view matching Codex page 86
+            if (isForeignCurrency && liveRate == null && !fxLoading && rawInputMinor != null && rawInputMinor > 0L) {
+                CodexHeroCard(
+                    eyebrow = "Receipt amount",
+                    primaryValue = MoneyUtils.formatMinor(rawInputMinor, entryCurrencyCode),
+                    subtitle = "$entryCurrencyCode to ${baseCurrency.code}",
+                )
+                CodexHintBox(
+                    text = "Rate unavailable. No ${baseCurrency.code} value has been calculated so we never assume a 1:1 rate.",
+                    isWarning = true,
+                )
+                Text(
+                    text = "Use the exact debit shown by your bank if you have it, or retry once connected.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CasheroTheme.colors.textSecondary,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CodexPrimaryButton(
+                        text = "Enter ${baseCurrency.code} amount",
+                        onClick = {
+                            entryCurrencyCode = baseCurrency.code
+                            amount = ""
+                            showFxPanel = false
+                        },
+                    )
+                    CodexSoftButton(
+                        text = "Retry exchange rate",
+                        onClick = { fxRetryKey += 1 },
+                    )
+                }
+                return@Column
+            }
+
+            CodexSegmentedControl(
+                options = listOf("Manual", "Smart entry", "Scan"),
+                selectedIndex = tabIndex,
+                onSelect = {
+                    tabIndex = it
+                    inlineError = null
+                },
+                testTagPrefix = "quick_add_tab",
+            )
+
+            when (tabIndex) {
+                0 -> {
+                    CodexGroupedCard {
+                        Text(
+                            text = "Amount (${entryCurrency.code})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CasheroTheme.colors.textPrimary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = amount,
+                            onValueChange = {
+                                amount = it
+                                inlineError = null
+                            },
+                            prefix = {
+                                Text(
+                                    "${entryCurrency.symbol} ",
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CasheroTheme.colors.textPrimary,
+                                )
+                            },
+                            placeholder = { Text("0.00", fontSize = 24.sp) },
+                            textStyle = MaterialTheme.typography.headlineSmall.copy(
+                                fontSize = 27.sp,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            shape = RoundedCornerShape(13.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quick_add_amount_input"),
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Description",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CasheroTheme.colors.textPrimary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            placeholder = { Text("Lunch, taxi, groceries") },
+                            shape = RoundedCornerShape(13.dp),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quick_add_note_input"),
+                        )
+
+                        if (learnedSuggestion != null && learnedSuggestion.category != category) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Suggested: ${learnedSuggestion.category}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CasheroTheme.colors.accent,
+                                )
+                                TextButton(onClick = { category = learnedSuggestion.category }) {
+                                    Text("Use", color = CasheroTheme.colors.accent, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
-                        scanError?.let {
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            ExposedDropdownMenuBox(
+                                expanded = categoryMenuOpen,
+                                onExpandedChange = { categoryMenuOpen = !categoryMenuOpen },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                OutlinedTextField(
+                                    value = category.substringBefore(" &"),
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Category") },
+                                    shape = RoundedCornerShape(13.dp),
+                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(categoryMenuOpen) },
+                                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                                )
+                                ExposedDropdownMenu(categoryMenuOpen, { categoryMenuOpen = false }) {
+                                    ExpenseCategory.entries.forEach { cat ->
+                                        DropdownMenuItem(
+                                            text = { Text(cat.label) },
+                                            onClick = {
+                                                category = cat.label
+                                                categoryMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            ExposedDropdownMenuBox(
+                                expanded = walletMenuOpen,
+                                onExpandedChange = { walletMenuOpen = !walletMenuOpen },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                OutlinedTextField(
+                                    value = wallet,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Wallet") },
+                                    shape = RoundedCornerShape(13.dp),
+                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(walletMenuOpen) },
+                                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                                )
+                                ExposedDropdownMenu(walletMenuOpen, { walletMenuOpen = false }) {
+                                    WalletType.entries.forEach { w ->
+                                        DropdownMenuItem(
+                                            text = { Text(w.label) },
+                                            onClick = {
+                                                wallet = w.label
+                                                walletMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = { showDatePicker = true },
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                            ) {
+                                Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(date)
+                            }
+                            OutlinedTextField(
+                                value = tags,
+                                onValueChange = { tags = it },
+                                label = { Text("Tags") },
+                                placeholder = { Text("work") },
+                                shape = RoundedCornerShape(13.dp),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    // Codex .tools pill chips
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CodexPillChip(
+                            text = if (splitEnabled) "Split $splitCount ways" else "Split bill",
+                            selected = showSplitPanel || splitEnabled,
+                            icon = Icons.Rounded.Group,
+                            onClick = { showSplitPanel = !showSplitPanel },
+                        )
+                        CodexPillChip(
+                            text = if (isForeignCurrency) entryCurrencyCode else "Change currency",
+                            selected = showFxPanel || isForeignCurrency,
+                            icon = Icons.Rounded.CurrencyExchange,
+                            onClick = { showFxPanel = !showFxPanel },
+                        )
+                        CodexPillChip(
+                            text = if (recurring.isNotBlank()) recurring.replaceFirstChar { it.uppercase() } else "Repeat",
+                            selected = showRepeatPanel || recurring.isNotBlank(),
+                            icon = Icons.Rounded.Repeat,
+                            onClick = { showRepeatPanel = !showRepeatPanel },
+                        )
+                    }
+
+                    if (showFxPanel) {
+                        CodexGroupedCard {
+                            ExposedDropdownMenuBox(
+                                expanded = entryCurrMenuOpen,
+                                onExpandedChange = { entryCurrMenuOpen = !entryCurrMenuOpen },
+                            ) {
+                                OutlinedTextField(
+                                    value = "${entryCurrency.code} (${entryCurrency.symbol}) - ${entryCurrency.displayName}",
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Receipt currency") },
+                                    shape = RoundedCornerShape(13.dp),
+                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(entryCurrMenuOpen) },
+                                    modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                                )
+                                ExposedDropdownMenu(entryCurrMenuOpen, { entryCurrMenuOpen = false }) {
+                                    SupportedCurrency.entries.forEach { opt ->
+                                        DropdownMenuItem(
+                                            text = { Text("${opt.code} (${opt.symbol}) - ${opt.displayName}") },
+                                            onClick = {
+                                                entryCurrencyCode = opt.code
+                                                entryCurrMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            if (isForeignCurrency) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = when {
+                                        fxLoading -> "Checking live $entryCurrencyCode to ${baseCurrency.code} rate..."
+                                        liveRate == null || fxFailed -> "Rate unavailable. Save is paused until verified."
+                                        convertedMinor != null -> "Converted: ${MoneyUtils.formatMinor(convertedMinor, baseCurrency.code)} (rate ${"%.4f".format(liveRate)})"
+                                        else -> "Verified rate loaded (${"%.4f".format(liveRate)})"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (liveRate == null && !fxLoading) CasheroTheme.colors.red else CasheroTheme.colors.accent,
+                                )
+                            }
+                        }
+                    }
+
+                    if (showSplitPanel) {
+                        CodexGroupedCard {
+                            Text(
+                                text = "Split this bill",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = !splitEnabled,
+                                    onClick = { splitEnabled = false },
+                                    label = { Text("No split") },
+                                )
+                                listOf(2, 3, 4, 5, 6).forEach { n ->
+                                    FilterChip(
+                                        selected = splitEnabled && splitCount == n,
+                                        onClick = {
+                                            splitEnabled = true
+                                            splitCount = n
+                                        },
+                                        label = { Text("$n ways") },
+                                    )
+                                }
+                            }
+                            if (splitEnabled) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = splitParticipants,
+                                    onValueChange = { splitParticipants = it },
+                                    label = { Text("Who owes you? (optional)") },
+                                    placeholder = { Text("Alex, Sam") },
+                                    shape = RoundedCornerShape(13.dp),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (finalShareMinor != null && convertedMinor != null) {
+                                    Spacer(Modifier.height(8.dp))
+                                    val owedMinor = (convertedMinor - finalShareMinor).coerceAtLeast(0L)
+                                    CodexHintBox(
+                                        text = "Your share: ${MoneyUtils.formatMinor(finalShareMinor, baseCurrency.code)} · Owed to you: ${MoneyUtils.formatMinor(owedMinor, baseCurrency.code)}. Marking paid settles all shares together.",
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (showRepeatPanel) {
+                        CodexGroupedCard {
+                            Text(
+                                text = "Repeat schedule",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("" to "One-time", "monthly" to "Monthly", "weekly" to "Weekly", "yearly" to "Yearly").forEach { (value, label) ->
+                                    FilterChip(
+                                        selected = recurring == value,
+                                        onClick = { recurring = value },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                            if (projects.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                val activeProjects = projects.filter { !it.archived }
+                                val selectedProjName = activeProjects.firstOrNull { it.id == selectedProjectId }?.name ?: "No project"
+                                ExposedDropdownMenuBox(
+                                    expanded = projectMenuOpen,
+                                    onExpandedChange = { projectMenuOpen = !projectMenuOpen },
+                                ) {
+                                    OutlinedTextField(
+                                        value = selectedProjName,
+                                        onValueChange = {},
+                                        readOnly = true,
+                                        label = { Text("Project (optional)") },
+                                        shape = RoundedCornerShape(13.dp),
+                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(projectMenuOpen) },
+                                        modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                                    )
+                                    ExposedDropdownMenu(projectMenuOpen, { projectMenuOpen = false }) {
+                                        DropdownMenuItem(text = { Text("No project") }, onClick = { selectedProjectId = null; projectMenuOpen = false })
+                                        activeProjects.forEach { proj ->
+                                            DropdownMenuItem(text = { Text(proj.name) }, onClick = { selectedProjectId = proj.id; projectMenuOpen = false })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    inlineError?.let {
+                        CodexHintBox(text = it, isWarning = true)
+                    }
+
+                    CodexPrimaryButton(
+                        text = "Review expense",
+                        onClick = { proceedToReview() },
+                        modifier = Modifier.testTag("quick_add_review_btn"),
+                    )
+                }
+
+                1 -> {
+                    CodexGroupedCard {
+                        Text(
+                            text = "Describe your expense",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CasheroTheme.colors.textPrimary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = nlpText,
+                                onValueChange = { nlpText = it },
+                                placeholder = { Text("Spent 2500 on lunch") },
+                                shape = RoundedCornerShape(13.dp),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_add_nlp_input"),
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(13.dp),
+                                color = CasheroTheme.colors.cardHigh,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("quick_add_voice_btn"),
+                            ) {
+                                IconButton(onClick = { launchVoiceInput() }) {
+                                    Icon(
+                                        Icons.Rounded.Mic,
+                                        contentDescription = "Speak expense",
+                                        tint = CasheroTheme.colors.accent,
+                                    )
+                                }
+                            }
+                        }
+                        voiceError?.let {
+                            Spacer(Modifier.height(6.dp))
                             Text(it, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.red)
                         }
                     }
-                }
-                Spacer(Modifier.height(14.dp))
-            }
 
-            if (tabIndex == 0) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = nlpText,
-                        onValueChange = { nlpText = it },
-                        label = { Text("Describe your expense") },
-                        placeholder = { Text("spent ${baseCurrency.symbol}45 on lunch yesterday #work") },
-                        modifier = Modifier.weight(1f).testTag("quick_add_nlp_input"),
-                        singleLine = true,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = CasheroTheme.colors.accent.copy(alpha = 0.14f),
-                        modifier = Modifier.size(52.dp).testTag("quick_add_voice_btn"),
-                    ) {
-                        IconButton(onClick = { launchVoiceInput() }) {
-                            Icon(
-                                Icons.Rounded.Mic,
-                                contentDescription = "Speak expense",
-                                tint = CasheroTheme.colors.accent,
-                            )
-                        }
+                    CodexHintBox(text = "Check the full amount on the review screen before saving.")
+
+                    inlineError?.let {
+                        CodexHintBox(text = it, isWarning = true)
                     }
-                }
-                voiceError?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.red)
-                }
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        val parsed = IntelligenceEngine.parseQuickAddNlp(nlpText, baseCurrency.code)
-                        if (parsed.amountMinor != null) {
-                            entryCurrencyCode = baseCurrency.code
-                            amount = MoneyUtils.minorToPlainInput(parsed.amountMinor, baseCurrency.code)
-                        }
-                        category = parsed.category
-                        note = parsed.note
-                        date = parsed.date
-                        tags = parsed.tags.joinToString(", ")
-                    },
-                    enabled = nlpText.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().testTag("quick_add_parse_btn"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Parse Entry")
-                }
-                Spacer(Modifier.height(12.dp))
-            }
 
-            // Amount + Live Currency selector
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = { amount = it },
-                    label = { Text("Amount (${entryCurrency.code})") },
-                    prefix = { Text("${entryCurrency.symbol} ") },
-                    placeholder = { Text("0.00") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("quick_add_amount_input"),
-                )
-                ExposedDropdownMenuBox(
-                    expanded = entryCurrMenuOpen,
-                    onExpandedChange = { entryCurrMenuOpen = !entryCurrMenuOpen },
-                    modifier = Modifier.width(106.dp),
-                ) {
-                    OutlinedTextField(
-                        value = entryCurrency.code,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("FX") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(entryCurrMenuOpen) },
-                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                    )
-                    ExposedDropdownMenu(entryCurrMenuOpen, { entryCurrMenuOpen = false }) {
-                        SupportedCurrency.entries.forEach { opt ->
-                            DropdownMenuItem(
-                                text = { Text("${opt.flag} ${opt.code}") },
-                                onClick = {
-                                    entryCurrencyCode = opt.code
-                                    entryCurrMenuOpen = false
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (entryCurrencyCode != baseCurrency.code) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = when {
-                        fxLoading -> "Fetching live ${entryCurrencyCode}→${baseCurrency.code} rate…"
-                        convertedMinor != null -> "Live FX: ≈ ${MoneyUtils.formatMinor(convertedMinor, baseCurrency.code)} (rate ${"%.4f".format(liveRate)})"
-                        else -> "Live FX enabled (${entryCurrencyCode}→${baseCurrency.code})"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CasheroTheme.colors.accent,
-                )
-            }
-
-            // Split Expense toggle
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Group, contentDescription = null, tint = CasheroTheme.colors.textSecondary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Split bill with others", style = MaterialTheme.typography.bodyMedium)
-                }
-                Switch(checked = splitEnabled, onCheckedChange = { splitEnabled = it })
-            }
-            if (splitEnabled) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(2, 3, 4, 5, 6).forEach { n ->
-                        FilterChip(
-                            selected = splitCount == n,
-                            onClick = { splitCount = n },
-                            label = { Text("$n ways") }
-                        )
-                    }
-                }
-                if (finalShareMinor != null) {
-                    val owedMinor = ((convertedMinor ?: 0L) - finalShareMinor).coerceAtLeast(0L)
-                    Text(
-                        "Your share: ${MoneyUtils.formatMinor(finalShareMinor, baseCurrency.code)} · Others owe: ${MoneyUtils.formatMinor(owedMinor, baseCurrency.code)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CasheroTheme.colors.teal,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = splitParticipants,
-                    onValueChange = { splitParticipants = it },
-                    label = { Text("Who owes you? (optional)") },
-                    placeholder = { Text("e.g. Alex, Sam") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Text("WALLET", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
-            Spacer(Modifier.height(6.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                WalletType.entries.forEach { w ->
-                    FilterChip(
-                        selected = wallet == w.label,
-                        onClick = { wallet = w.label },
-                        label = { Text(w.label) },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(15.dp))
-                        }
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Text("CATEGORY", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
-            Spacer(Modifier.height(6.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ExpenseCategory.entries.forEach { cat ->
-                    FilterChip(
-                        selected = category == cat.label,
-                        onClick = { category = cat.label },
-                        label = { Text(cat.label.substringBefore(" &"), maxLines = 1) },
-                        leadingIcon = {
-                            Icon(cat.icon, contentDescription = null, tint = cat.color, modifier = Modifier.size(16.dp))
-                        }
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                label = { Text("Note (optional)") },
-                placeholder = { Text("What was this for?") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("quick_add_note_input"),
-            )
-
-            if (learnedSuggestion != null && learnedSuggestion.category != category) {
-                Spacer(Modifier.height(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = CasheroTheme.colors.accent.copy(alpha = 0.1f),
-                    border = BorderStroke(1.dp, CasheroTheme.colors.accent.copy(alpha = 0.35f))
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Based on ${learnedSuggestion.count} similar: ${learnedSuggestion.category}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CasheroTheme.colors.textPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { category = learnedSuggestion.category }) { Text("Use") }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text("Date (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = tags,
-                    onValueChange = { tags = it },
-                    label = { Text("Tags") },
-                    placeholder = { Text("work, tax") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (tabIndex == 1) {
-                Spacer(Modifier.height(10.dp))
-                Text("RECURRING", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("" to "One-time", "monthly" to "Monthly", "weekly" to "Weekly", "yearly" to "Yearly").forEach { (value, label) ->
-                        FilterChip(selected = recurring == value, onClick = { recurring = value }, label = { Text(label) })
-                    }
-                }
-
-                if (projects.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    val activeProjects = projects.filter { !it.archived }
-                    val selectedProjName = activeProjects.firstOrNull { it.id == selectedProjectId }?.name ?: "No project"
-                    ExposedDropdownMenuBox(
-                        expanded = projectMenuOpen,
-                        onExpandedChange = { projectMenuOpen = !projectMenuOpen }
-                    ) {
-                        OutlinedTextField(
-                            value = selectedProjName,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Link to project (optional)") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = projectMenuOpen) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                        )
-                        ExposedDropdownMenu(expanded = projectMenuOpen, onDismissRequest = { projectMenuOpen = false }) {
-                            DropdownMenuItem(text = { Text("No project") }, onClick = { selectedProjectId = null; projectMenuOpen = false })
-                            activeProjects.forEach { proj ->
-                                DropdownMenuItem(text = { Text(proj.name) }, onClick = { selectedProjectId = proj.id; projectMenuOpen = false })
+                    CodexPrimaryButton(
+                        text = "Preview amount",
+                        enabled = nlpText.isNotBlank(),
+                        onClick = {
+                            val parsed = IntelligenceEngine.parseQuickAddNlp(nlpText, baseCurrency.code)
+                            if (parsed.amountMinor != null && parsed.amountMinor > 0L) {
+                                entryCurrencyCode = baseCurrency.code
+                                amount = MoneyUtils.minorToPlainInput(parsed.amountMinor, baseCurrency.code)
+                                category = parsed.category
+                                note = parsed.note
+                                date = parsed.date
+                                tags = parsed.tags.joinToString(", ")
+                                inlineError = null
+                                reviewing = true
+                            } else {
+                                inlineError = "Include a positive amount, such as: Spent 2500 on lunch."
                             }
+                        },
+                        modifier = Modifier.testTag("quick_add_parse_btn"),
+                    )
+                }
+
+                2 -> {
+                    CodexArtBanner(icon = Icons.Rounded.DocumentScanner, height = 148.dp)
+                    if (scanning) {
+                        CodexHintBox(text = "Reading receipt with Gemini Vision...")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            CircularProgressIndicator(color = CasheroTheme.colors.accent)
+                        }
+                    } else if (scanError != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Receipt unreadable",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            Text(
+                                text = scanError.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CasheroTheme.colors.textSecondary,
+                            )
+                        }
+                        CodexPrimaryButton(
+                            text = "Enter manually",
+                            onClick = {
+                                scanError = null
+                                tabIndex = 0
+                            },
+                        )
+                        CodexSoftButton(
+                            text = "Try another photo",
+                            onClick = {
+                                scanError = null
+                                galleryPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Capture the entire receipt",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            Text(
+                                text = "Include the merchant, date, and total. You will review the result before anything is saved.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CasheroTheme.colors.textSecondary,
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CodexPrimaryButton(
+                                text = "Take photo",
+                                icon = Icons.Rounded.CameraAlt,
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.CAMERA,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) launchCameraCapture()
+                                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                                modifier = Modifier.testTag("scan_camera_btn"),
+                            )
+                            CodexSoftButton(
+                                text = "Choose from gallery",
+                                icon = Icons.Rounded.PhotoLibrary,
+                                onClick = {
+                                    galleryPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                modifier = Modifier.testTag("scan_gallery_btn"),
+                            )
                         }
                     }
                 }
-            }
-
-            Spacer(Modifier.height(18.dp))
-            Button(
-                onClick = {
-                    val saveMinor = finalShareMinor
-                    val submitAmount = if (saveMinor != null && (entryCurrencyCode != baseCurrency.code || splitEnabled)) {
-                        MoneyUtils.minorToPlainInput(saveMinor, baseCurrency.code)
-                    } else amount
-                    val submitNote = buildString {
-                        append(note.trim())
-                        if (entryCurrencyCode != baseCurrency.code) {
-                            if (isNotEmpty()) append(" ")
-                            append("(${entryCurrency.symbol}${amount.trim()} $entryCurrencyCode)")
-                        }
-                        if (splitEnabled && splitCount > 1) {
-                            if (isNotEmpty()) append(" · ")
-                            append("Split 1/$splitCount")
-                        }
-                    }
-                    val submitTags = if (splitEnabled && !tags.contains("split", ignoreCase = true)) {
-                        if (tags.isBlank()) "split" else "$tags, split"
-                    } else tags
-                    val owedMinor = if (splitEnabled && splitCount > 1 && convertedMinor != null && saveMinor != null) {
-                        (convertedMinor - saveMinor).coerceAtLeast(0L)
-                    } else 0L
-                    onAddExpense(
-                        submitAmount,
-                        category,
-                        date,
-                        submitNote,
-                        submitTags,
-                        recurring,
-                        selectedStreamId,
-                        selectedProjectId,
-                        wallet,
-                        if (splitEnabled) splitParticipants.trim() else "",
-                        owedMinor,
-                    )
-                    onDismiss()
-                },
-                enabled = amount.isNotBlank() && !scanning,
-                modifier = Modifier.fillMaxWidth().height(52.dp).testTag("quick_add_submit_btn"),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text(
-                    if (splitEnabled && finalShareMinor != null) "Add My Share (${MoneyUtils.formatMinor(finalShareMinor, baseCurrency.code)})"
-                    else "Add Expense",
-                    fontWeight = FontWeight.Bold
-                )
             }
         }
     }

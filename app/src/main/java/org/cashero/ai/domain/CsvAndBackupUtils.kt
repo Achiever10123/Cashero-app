@@ -11,6 +11,25 @@ data class CsvImportResult(
     val ignoredCount: Int,
 )
 
+data class BackupPreviewSummary(
+    val version: Int,
+    val currency: String,
+    val profile: String,
+    val expenseCount: Int,
+    val payoutCount: Int,
+    val incomeCount: Int,
+    val goalCount: Int,
+    val recurringCount: Int,
+    val clientCount: Int,
+    val invoiceCount: Int,
+    val debtCount: Int,
+    val monthlyBudgetMinor: Long?,
+) {
+    val totalRecords: Int
+        get() = expenseCount + payoutCount + incomeCount + goalCount +
+            recurringCount + clientCount + invoiceCount + debtCount
+}
+
 object CsvAndBackupUtils {
     private val json = Json {
         prettyPrint = true
@@ -258,4 +277,19 @@ object CsvAndBackupUtils {
     fun parseBackupJson(raw: String): Result<CasheroBackup> = runCatching {
         json.decodeFromString<CasheroBackup>(raw)
     }
+
+    fun previewBackup(backup: CasheroBackup): BackupPreviewSummary = BackupPreviewSummary(
+        version = backup.version,
+        currency = backup.currency,
+        profile = backup.profile,
+        expenseCount = backup.expenses.size,
+        payoutCount = backup.payouts.size,
+        incomeCount = backup.incomeRecords.size,
+        goalCount = backup.goals.size,
+        recurringCount = backup.recurring.size,
+        clientCount = backup.clients.size,
+        invoiceCount = backup.invoices.size,
+        debtCount = backup.debts.size,
+        monthlyBudgetMinor = backup.monthlyBudgetMinor,
+    )
 }

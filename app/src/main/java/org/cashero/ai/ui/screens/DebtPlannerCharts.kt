@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Flag
@@ -24,7 +23,6 @@ import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -49,10 +47,11 @@ import org.cashero.ai.domain.DebtPlannerEngine
 import org.cashero.ai.domain.DebtStrategy
 import org.cashero.ai.domain.DebtTimelinePoint
 import org.cashero.ai.domain.MoneyUtils
-import org.cashero.ai.ui.components.CasheroCard
+import org.cashero.ai.ui.components.CodexGroupedCard
+import org.cashero.ai.ui.components.CodexTag
 import org.cashero.ai.ui.components.LocalPrivacyMode
-import org.cashero.ai.ui.components.SectionLabel
 import org.cashero.ai.ui.theme.CasheroTheme
+import org.cashero.ai.ui.theme.CodexBarMuted
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
@@ -60,7 +59,7 @@ fun DebtTimelineChartCard(
     comparison: DebtComparison,
     currencyCode: String,
 ) {
-    val colors = CasheroTheme.colors
+    val c = CasheroTheme.colors
     val hidden = LocalPrivacyMode.current
     val active = comparison.activePlan
     val alternate = if (active.strategy == DebtStrategy.SNOWBALL) comparison.avalanchePlan else comparison.snowballPlan
@@ -71,43 +70,38 @@ fun DebtTimelineChartCard(
         active.totalCurrentMinor,
         alternate.totalCurrentMinor,
         baseline.totalCurrentMinor,
-        1L
+        1L,
     ).toFloat()
     val maxMonths = maxOf(
         active.timeline.maxOfOrNull { it.monthIndex } ?: 1,
         alternate.timeline.maxOfOrNull { it.monthIndex } ?: 1,
         if (hasExtra) baseline.timeline.maxOfOrNull { it.monthIndex } ?: 1 else 1,
-        1
+        1,
     ).toFloat()
 
-    CasheroCard {
+    CodexGroupedCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                SectionLabel("REPAYMENT TIMELINE")
-                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Repayment timeline",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary,
+                )
                 Text(
                     "Projected remaining balance",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = colors.accent.copy(alpha = 0.14f),
-            ) {
-                Text(
-                    text = DebtPlannerEngine.formatYearMonth(active.debtFreeDate),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.accent,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-            }
+            CodexTag(
+                text = DebtPlannerEngine.formatYearMonth(active.debtFreeDate),
+                tint = c.accent,
+            )
         }
 
         Spacer(Modifier.height(14.dp))
@@ -115,19 +109,19 @@ fun DebtTimelineChartCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(190.dp)
+                .height(180.dp),
         ) {
-            val accentColor = colors.accent
-            val altColor = colors.yellow
-            val baseColor = colors.textMuted
-            val gridColor = colors.border
-            val dotFill = colors.card
+            val accentColor = c.accent
+            val altColor = if (c.isHighContrast) c.yellow else CodexBarMuted
+            val baseColor = c.textMuted
+            val gridColor = c.border
+            val dotFill = c.card
 
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val padLeft = 10.dp.toPx()
-                val padRight = 10.dp.toPx()
-                val padTop = 12.dp.toPx()
-                val padBottom = 14.dp.toPx()
+                val padLeft = 8.dp.toPx()
+                val padRight = 8.dp.toPx()
+                val padTop = 10.dp.toPx()
+                val padBottom = 12.dp.toPx()
                 val chartW = (size.width - padLeft - padRight).coerceAtLeast(1f)
                 val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
 
@@ -137,23 +131,21 @@ fun DebtTimelineChartCard(
                     return Offset(x, y)
                 }
 
-                // Subtle horizontal reference lines
-                listOf(0f, 0.25f, 0.5f, 0.75f, 1f).forEach { frac ->
+                listOf(0f, 0.33f, 0.66f, 1f).forEach { frac ->
                     val y = padTop + chartH * frac
                     drawLine(
-                        color = gridColor.copy(alpha = if (frac == 1f) 0.9f else 0.45f),
+                        color = gridColor.copy(alpha = if (frac == 1f) 0.9f else 0.55f),
                         start = Offset(padLeft, y),
                         end = Offset(padLeft + chartW, y),
                         strokeWidth = 1.dp.toPx(),
                     )
                 }
 
-                // Optional minimum-only baseline (dashed muted line)
                 if (hasExtra && baseline.timeline.size > 1) {
                     val basePath = buildCurvePath(baseline.timeline, ::pointToOffset)
                     drawPath(
                         path = basePath,
-                        color = baseColor.copy(alpha = 0.65f),
+                        color = baseColor.copy(alpha = 0.7f),
                         style = Stroke(
                             width = 2.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -162,21 +154,19 @@ fun DebtTimelineChartCard(
                     )
                 }
 
-                // Alternate strategy curve (dashed yellow)
                 if (alternate.timeline.size > 1) {
                     val altPath = buildCurvePath(alternate.timeline, ::pointToOffset)
                     drawPath(
                         path = altPath,
-                        color = altColor.copy(alpha = 0.85f),
+                        color = altColor,
                         style = Stroke(
-                            width = 2.dp.toPx(),
+                            width = 2.2.dp.toPx(),
                             cap = StrokeCap.Round,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
                         ),
                     )
                 }
 
-                // Active strategy curve + soft gradient fill
                 if (active.timeline.size > 1) {
                     val activePath = buildCurvePath(active.timeline, ::pointToOffset)
                     val firstPt = pointToOffset(active.timeline.first())
@@ -190,7 +180,7 @@ fun DebtTimelineChartCard(
                     drawPath(
                         path = fillPath,
                         brush = Brush.verticalGradient(
-                            colors = listOf(accentColor.copy(alpha = 0.28f), Color.Transparent),
+                            colors = listOf(accentColor.copy(alpha = 0.22f), Color.Transparent),
                             startY = padTop,
                             endY = padTop + chartH,
                         ),
@@ -205,13 +195,12 @@ fun DebtTimelineChartCard(
                         ),
                     )
 
-                    // Milestone markers directly along active curve
                     active.milestones.forEach { ms ->
                         val idx = ms.targetMonthIndex ?: return@forEach
                         if (ms.reached) return@forEach
                         val pt = active.timeline.firstOrNull { it.monthIndex == idx } ?: return@forEach
                         val o = pointToOffset(pt)
-                        drawCircle(color = accentColor, radius = 5.5.dp.toPx(), center = o)
+                        drawCircle(color = accentColor, radius = 5.dp.toPx(), center = o)
                         drawCircle(color = dotFill, radius = 2.5.dp.toPx(), center = o)
                     }
                 }
@@ -226,25 +215,25 @@ fun DebtTimelineChartCard(
             Text(
                 "Now (${MoneyUtils.shortOrMask(active.totalCurrentMinor, currencyCode, hidden)})",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = colors.textMuted,
+                color = c.textSecondary,
             )
             Text(
-                "${maxMonths.toInt()} mo horizon",
+                "${maxMonths.toInt()} mo",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = colors.textMuted,
+                color = c.textSecondary,
             )
         }
 
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChartLegendItem(color = colors.accent, label = "${active.strategy.label} (active)", dashed = false)
-            ChartLegendItem(color = colors.yellow, label = alternate.strategy.label, dashed = true)
+            ChartLegendItem(color = c.accent, label = active.strategy.label, dashed = false)
+            ChartLegendItem(color = if (c.isHighContrast) c.yellow else CodexBarMuted, label = alternate.strategy.label, dashed = true)
             if (hasExtra) {
-                ChartLegendItem(color = colors.textMuted, label = "Min only", dashed = true)
+                ChartLegendItem(color = c.textMuted, label = "Min only", dashed = true)
             }
         }
     }
@@ -289,30 +278,33 @@ fun DebtMilestonesCard(
     milestones: List<DebtMilestone>,
     progressPercent: Int,
 ) {
-    val colors = CasheroTheme.colors
+    val c = CasheroTheme.colors
     val firstPendingIndex = milestones.indexOfFirst { !it.reached }
 
-    CasheroCard {
+    CodexGroupedCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                SectionLabel("PROGRESS MILESTONES")
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    "$progressPercent% of original debt cleared",
-                    style = MaterialTheme.typography.titleSmall,
+                    "Milestones",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
+                    color = c.textPrimary,
+                )
+                Text(
+                    "$progressPercent% of original balance cleared",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
                 )
             }
             Icon(
                 Icons.Rounded.Flag,
                 contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier.size(22.dp),
+                tint = c.accent,
+                modifier = Modifier.size(20.dp),
             )
         }
 
@@ -322,9 +314,9 @@ fun DebtMilestonesCard(
             val isNext = idx == firstPendingIndex
             val isLast = idx == milestones.lastIndex
             val nodeColor = when {
-                milestone.reached -> colors.green
-                isNext -> colors.accent
-                else -> colors.border
+                milestone.reached -> c.green
+                isNext -> c.accent
+                else -> c.border
             }
             val icon = when {
                 milestone.reached -> Icons.Rounded.CheckCircle
@@ -345,7 +337,7 @@ fun DebtMilestonesCard(
                     Icon(
                         imageVector = icon,
                         contentDescription = if (milestone.reached) "Reached" else "Upcoming",
-                        tint = if (milestone.reached || isNext) nodeColor else colors.textMuted,
+                        tint = if (milestone.reached || isNext) nodeColor else c.textMuted,
                         modifier = Modifier.size(20.dp),
                     )
                     if (!isLast) {
@@ -355,8 +347,8 @@ fun DebtMilestonesCard(
                                 .fillMaxHeight()
                                 .padding(vertical = 2.dp)
                                 .background(
-                                    if (milestone.reached) colors.green.copy(alpha = 0.65f) else colors.border
-                                )
+                                    if (milestone.reached) c.green.copy(alpha = 0.65f) else c.border,
+                                ),
                         )
                     }
                 }
@@ -370,38 +362,26 @@ fun DebtMilestonesCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "${milestone.percentThreshold}% · ${milestone.title}",
+                            "${milestone.percentThreshold}%, ${milestone.title}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = if (milestone.reached || isNext) FontWeight.Bold else FontWeight.Medium,
-                            color = if (milestone.reached || isNext) colors.textPrimary else colors.textSecondary,
+                            color = if (milestone.reached || isNext) c.textPrimary else c.textSecondary,
                         )
                         Text(
                             milestone.subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.textMuted,
+                            color = c.textSecondary,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = when {
-                            milestone.reached -> colors.green.copy(alpha = 0.14f)
-                            isNext -> colors.accent.copy(alpha = 0.14f)
-                            else -> colors.cardAlt
+                    CodexTag(
+                        text = if (milestone.reached) "Done" else DebtPlannerEngine.formatYearMonth(milestone.projectedYearMonth),
+                        tint = when {
+                            milestone.reached -> c.green
+                            isNext -> c.accent
+                            else -> c.textSecondary
                         },
-                    ) {
-                        Text(
-                            text = if (milestone.reached) "Done" else DebtPlannerEngine.formatYearMonth(milestone.projectedYearMonth),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            fontWeight = FontWeight.SemiBold,
-                            color = when {
-                                milestone.reached -> colors.green
-                                isNext -> colors.accent
-                                else -> colors.textMuted
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -415,7 +395,7 @@ fun DebtPayoffGanttBar(
     barColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val trackColor = CasheroTheme.colors.cardAlt
+    val trackColor = CasheroTheme.colors.border
     val fraction = if (totalMonths > 0) {
         (item.payoffMonthIndex.toFloat() / totalMonths.toFloat()).coerceIn(0.06f, 1f)
     } else 1f
@@ -423,8 +403,8 @@ fun DebtPayoffGanttBar(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(10.dp)
-            .clip(CircleShape)
+            .height(9.dp)
+            .clip(CircleShape),
     ) {
         drawRoundRect(
             color = trackColor,
@@ -433,7 +413,7 @@ fun DebtPayoffGanttBar(
         )
         drawRoundRect(
             brush = Brush.horizontalGradient(
-                colors = listOf(barColor.copy(alpha = 0.6f), barColor)
+                colors = listOf(barColor.copy(alpha = 0.65f), barColor),
             ),
             size = Size(width = size.width * fraction, height = size.height),
             cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),

@@ -6,42 +6,36 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -53,12 +47,22 @@ import org.cashero.ai.domain.FinanceEngine
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.domain.SupportedCurrency
 import org.cashero.ai.ui.CasheroUiState
-import org.cashero.ai.ui.components.CasheroCard
-import org.cashero.ai.ui.components.SectionLabel
+import org.cashero.ai.ui.components.CodexBadgeTone
+import org.cashero.ai.ui.components.CodexConfirmDialog
+import org.cashero.ai.ui.components.CodexDestructiveTextButton
+import org.cashero.ai.ui.components.CodexGroupedCard
+import org.cashero.ai.ui.components.CodexHeroCard
+import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexLineRow
+import org.cashero.ai.ui.components.CodexPillChip
+import org.cashero.ai.ui.components.CodexPrimaryButton
+import org.cashero.ai.ui.components.CodexProgressBar
+import org.cashero.ai.ui.components.CodexSegmentedControl
+import org.cashero.ai.ui.components.CodexSoftButton
 import org.cashero.ai.ui.theme.CasheroTheme
-import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BudgetAlertsScreen(
     state: CasheroUiState,
@@ -76,12 +80,18 @@ fun BudgetAlertsScreen(
     ) -> Unit,
     onSendTestNotification: () -> Unit,
 ) {
+    val c = CasheroTheme.colors
     val context = LocalContext.current
     val s = state.settings
     val curr = SupportedCurrency.fromCode(s.currency)
+
+    var selectedTab by remember { mutableIntStateOf(0) }
     var hasPermission by remember {
         mutableStateOf(NotificationHelper.hasNotificationPermission(context))
     }
+    var editingCategory by remember { mutableStateOf<ExpenseCategory?>(null) }
+    var clearCategoryTarget by remember { mutableStateOf<String?>(null) }
+    var showOverallEditor by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -92,102 +102,229 @@ fun BudgetAlertsScreen(
         }
     }
 
-    val monthKey = MoneyUtils.currentMonthKey()
+    val monthKey = remember { MoneyUtils.currentMonthKey() }
     val monthExps = remember(state.workspace, monthKey) {
         FinanceEngine.monthExpenses(state.workspace, monthKey)
     }
-    var monthlyInput by remember(s.monthlyBudgetMinor, s.currency) {
-        mutableStateOf(s.monthlyBudgetMinor?.let { MoneyUtils.minorToPlainInput(it, s.currency) }.orEmpty())
-    }
+    val totalSpent = remember(monthExps) { monthExps.sumOf { it.amountMinor } }
+    val monthlyLimit = s.monthlyBudgetMinor ?: 0L
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Notification master card + runtime permission prompt
-        item {
-            CasheroCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            if (s.notificationsEnabled && hasPermission) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                            contentDescription = null,
-                            tint = if (s.notificationsEnabled && hasPermission) CasheroTheme.colors.accent else CasheroTheme.colors.textMuted,
-                            modifier = Modifier.size(22.dp)
+        item(key = "budget_tabs") {
+            CodexSegmentedControl(
+                options = listOf("Limits", "Alerts"),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+                testTagPrefix = "budget_tab",
+            )
+        }
+
+        if (selectedTab == 0) {
+            item(key = "overall_budget_card") {
+                val ratio = if (monthlyLimit > 0L) (totalSpent.toFloat() / monthlyLimit.toFloat()).coerceIn(0f, 1f) else 0f
+                val pct = if (monthlyLimit > 0L) ((totalSpent.toDouble() / monthlyLimit.toDouble()) * 100.0).roundToInt() else 0
+                val left = (monthlyLimit - totalSpent).coerceAtLeast(0L)
+                if (monthlyLimit > 0L) {
+                    CodexHeroCard(
+                        eyebrow = "Monthly budget for ${MoneyUtils.monthLabel(monthKey)}",
+                        primaryValue = MoneyUtils.formatMinor(monthlyLimit, s.currency),
+                        subtitle = if (totalSpent > monthlyLimit) {
+                            "Over limit by ${MoneyUtils.formatMinor(totalSpent - monthlyLimit, s.currency)}"
+                        } else {
+                            "$pct% used this month"
+                        },
+                        leftLabel = "Spent",
+                        leftValue = MoneyUtils.formatMinor(totalSpent, s.currency),
+                        rightLabel = "Remaining",
+                        rightValue = MoneyUtils.formatMinor(left, s.currency),
+                        extraContent = {
+                            CodexProgressBar(
+                                progress = ratio,
+                                isOverBudget = totalSpent > monthlyLimit,
+                            )
+                        },
+                    )
+                } else {
+                    CodexGroupedCard {
+                        Text(
+                            text = "No overall limit set",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = c.textPrimary,
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "You have spent ${MoneyUtils.formatMinor(totalSpent, s.currency)} in ${MoneyUtils.monthLabel(monthKey)}. Set a monthly limit to track your pace.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary,
+                        )
+                    }
+                }
+            }
+
+            item(key = "overall_budget_action") {
+                CodexSoftButton(
+                    text = if (monthlyLimit > 0L) "Edit monthly limit" else "Set monthly limit",
+                    onClick = { showOverallEditor = true },
+                    modifier = Modifier.testTag("btn_edit_overall_budget"),
+                )
+            }
+
+            item(key = "cat_limits_label") {
+                Text(
+                    text = "Category limits",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textSecondary,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+
+            item(key = "cat_limits_group") {
+                CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                    ExpenseCategory.entries.forEachIndexed { idx, cat ->
+                        val currentLimit = s.categoryBudgets[cat.label]
+                        val catSpent = monthExps.filter { it.category == cat.label }.sumOf { it.amountMinor }
+                        val hasLimit = currentLimit != null && currentLimit > 0L
+                        val pct = if (hasLimit) ((catSpent.toDouble() / currentLimit!!.toDouble()) * 100.0).roundToInt() else 0
+                        val isOver = hasLimit && catSpent > currentLimit!!
+
                         Column {
-                            Text("Smart Alerts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (hasPermission) "System notifications permitted" else "Permission needed for banner alerts",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CasheroTheme.colors.textMuted
+                            CodexLineRow(
+                                icon = cat.icon,
+                                title = cat.label,
+                                subtitle = if (hasLimit) {
+                                    "${MoneyUtils.formatMinor(catSpent, s.currency)} of ${MoneyUtils.formatMinor(currentLimit!!, s.currency)} ($pct%)"
+                                } else {
+                                    "${MoneyUtils.formatMinor(catSpent, s.currency)} spent, no cap"
+                                },
+                                trailingText = if (hasLimit) MoneyUtils.formatMinor(currentLimit!!, s.currency) else "Set",
+                                trailingColor = when {
+                                    isOver -> c.red
+                                    hasLimit -> c.textPrimary
+                                    else -> c.accent
+                                },
+                                badgeTone = if (isOver) CodexBadgeTone.RED else CodexBadgeTone.forIndex(idx),
+                                showChevron = true,
+                                showDividerBelow = false,
+                                onClick = { editingCategory = cat },
+                            )
+                            if (hasLimit) {
+                                CodexProgressBar(
+                                    progress = (catSpent.toFloat() / currentLimit!!.toFloat()).coerceIn(0f, 1f),
+                                    isOverBudget = isOver,
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                )
+                            }
+                            if (idx < ExpenseCategory.entries.lastIndex) {
+                                HorizontalDivider(color = c.border, thickness = 1.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            item(key = "perm_status") {
+                if (!hasPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CodexHintBox(
+                            text = "Android notifications are currently blocked. Allow system permission to receive banner alerts even when the app is closed.",
+                            isWarning = true,
+                            icon = Icons.Rounded.WarningAmber,
+                        )
+                        CodexPrimaryButton(
+                            text = "Allow system notifications",
+                            onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                        )
+                    }
+                } else {
+                    CodexHintBox(
+                        text = "Android notification permission is enabled. Choose which in-app alerts you want below.",
+                        icon = Icons.Rounded.NotificationsActive,
+                    )
+                }
+            }
+
+            item(key = "master_toggle_card") {
+                CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                    CodexLineRow(
+                        icon = if (s.notificationsEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                        title = "All smart alerts",
+                        subtitle = if (s.notificationsEnabled) "In-app and scheduled checks active" else "Paused across all categories",
+                        badgeTone = if (s.notificationsEnabled) CodexBadgeTone.MINT else CodexBadgeTone.PEACH,
+                        trailingContent = {
+                            Switch(
+                                checked = s.notificationsEnabled,
+                                onCheckedChange = { enable ->
+                                    if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPermission) {
+                                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        onUpdateNotificationSettings(enable, null, null, null, null, null, null, null)
+                                    }
+                                },
+                                modifier = Modifier.testTag("switch_notifications_master"),
+                            )
+                        },
+                    )
+                }
+            }
+
+            item(key = "threshold_card") {
+                CodexGroupedCard {
+                    Text(
+                        text = "Warning threshold",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Alert me once spending crosses this share of any limit.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(70, 80, 90, 100).forEach { pct ->
+                            CodexPillChip(
+                                text = "$pct%",
+                                selected = s.budgetAlertThresholdPct == pct,
+                                onClick = { onUpdateNotificationSettings(null, pct, null, null, null, null, null, null) },
                             )
                         }
                     }
-                    Switch(
-                        checked = s.notificationsEnabled,
-                        onCheckedChange = { enable ->
-                            if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPermission) {
-                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                onUpdateNotificationSettings(enable, null, null, null, null, null, null, null)
-                            }
-                        },
-                        modifier = Modifier.testTag("switch_notifications_master")
-                    )
                 }
+            }
 
-                if (!hasPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Allow Notifications")
+            item(key = "alert_toggles_group") {
+                CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                    AlertSwitchLine("Budget limits", "Warn at threshold and when exceeded", s.notifyBudgetLimits, true) {
+                        onUpdateNotificationSettings(null, null, it, null, null, null, null, null)
+                    }
+                    AlertSwitchLine("Unusual spending", "Flag expenses over 3x your typical size", s.notifyUnusualSpending, true) {
+                        onUpdateNotificationSettings(null, null, null, it, null, null, null, null)
+                    }
+                    AlertSwitchLine("Recurring bills", "Remind when bills or invoices are due", s.notifyRecurringDue, true) {
+                        onUpdateNotificationSettings(null, null, null, null, it, null, null, null)
+                    }
+                    AlertSwitchLine("Goal milestones", "Celebrate 50% and 100% progress", s.notifyGoalsAndPayouts, true) {
+                        onUpdateNotificationSettings(null, null, null, null, null, it, null, null)
+                    }
+                    AlertSwitchLine("Weekly check-in", "Short weekly spending summary", s.notifyWeeklyCheckin, true) {
+                        onUpdateNotificationSettings(null, null, null, null, null, null, it, null)
+                    }
+                    AlertSwitchLine("Daily reminder", "Evening nudge if nothing was logged", s.notifyDailyReminder, false) {
+                        onUpdateNotificationSettings(null, null, null, null, null, null, null, it)
                     }
                 }
+            }
 
-                Spacer(Modifier.height(12.dp))
-                Text("Warning threshold", style = MaterialTheme.typography.labelMedium, color = CasheroTheme.colors.textMuted)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(70, 80, 90, 100).forEach { pct ->
-                        FilterChip(
-                            selected = s.budgetAlertThresholdPct == pct,
-                            onClick = { onUpdateNotificationSettings(null, pct, null, null, null, null, null, null) },
-                            label = { Text("$pct%") }
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                AlertToggleRow("Budget & category limits", "Warn at threshold and alert when exceeded", s.notifyBudgetLimits) {
-                    onUpdateNotificationSettings(null, null, it, null, null, null, null, null)
-                }
-                AlertToggleRow("Unusual spending", "Flag expenses >3× your typical amount", s.notifyUnusualSpending) {
-                    onUpdateNotificationSettings(null, null, null, it, null, null, null, null)
-                }
-                AlertToggleRow("Recurring bills & invoices", "Remind when bills or invoices are due/overdue", s.notifyRecurringDue) {
-                    onUpdateNotificationSettings(null, null, null, null, it, null, null, null)
-                }
-                AlertToggleRow("Savings goal milestones", "Celebrate 50% and 100% goal progress", s.notifyGoalsAndPayouts) {
-                    onUpdateNotificationSettings(null, null, null, null, null, it, null, null)
-                }
-                AlertToggleRow("Weekly check-in alerts", "Periodic spending health reminders", s.notifyWeeklyCheckin) {
-                    onUpdateNotificationSettings(null, null, null, null, null, null, it, null)
-                }
-                AlertToggleRow("Daily logging streak reminder", "Evening nudge if you haven't logged an expense today", s.notifyDailyReminder) {
-                    onUpdateNotificationSettings(null, null, null, null, null, null, null, it)
-                }
-
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
+            item(key = "test_notification_btn") {
+                CodexSoftButton(
+                    text = "Send test notification",
                     onClick = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPermission) {
                             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -195,165 +332,133 @@ fun BudgetAlertsScreen(
                             onSendTestNotification()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("btn_test_notification"),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Send Test Notification")
-                }
+                    modifier = Modifier.testTag("btn_test_notification"),
+                )
             }
         }
+    }
 
-        // Overall monthly budget
-        item {
-            CasheroCard {
-                SectionLabel("Overall Monthly Budget")
-                Spacer(Modifier.height(8.dp))
-                val totalSpent = monthExps.sumOf { it.amountMinor }
-                val limit = s.monthlyBudgetMinor ?: 0L
-                if (limit > 0L) {
-                    val pct = ((totalSpent.toDouble() / limit.toDouble()) * 100.0).roundToInt()
-                    val ratio = (totalSpent.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
-                    val color = when {
-                        pct >= 100 -> CasheroTheme.colors.red
-                        pct >= s.budgetAlertThresholdPct -> CasheroTheme.colors.yellow
-                        else -> CasheroTheme.colors.accent
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${MoneyUtils.formatMinor(totalSpent, s.currency)} spent", style = MaterialTheme.typography.bodySmall)
-                        Text("$pct% of ${MoneyUtils.formatMinor(limit, s.currency)}", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { ratio },
-                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
-                        color = color,
-                        trackColor = CasheroTheme.colors.cardAlt,
-                        strokeCap = StrokeCap.Round,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (showOverallEditor) {
+        var draft by remember(s.monthlyBudgetMinor, s.currency) {
+            mutableStateOf(s.monthlyBudgetMinor?.let { MoneyUtils.minorToPlainInput(it, s.currency) }.orEmpty())
+        }
+        AlertDialog(
+            onDismissRequest = { showOverallEditor = false },
+            containerColor = c.card,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Monthly spending limit", fontWeight = FontWeight.Bold, color = c.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
-                        value = monthlyInput,
-                        onValueChange = { monthlyInput = it },
+                        value = draft,
+                        onValueChange = { draft = it },
                         label = { Text("Limit (${curr.code})") },
                         prefix = { Text("${curr.symbol} ") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(onClick = { onSetMonthlyBudget(monthlyInput) }, shape = RoundedCornerShape(10.dp)) {
-                        Text("Save")
-                    }
-                }
-            }
-        }
-
-        // Category Budget Limits Header
-        item {
-            SectionLabel("Category Spending Limits (${MoneyUtils.monthLabel(monthKey)})")
-        }
-
-        items(ExpenseCategory.entries, key = { it.label }) { cat ->
-            val currentLimit = s.categoryBudgets[cat.label]
-            val catSpent = monthExps.filter { it.category == cat.label }.sumOf { it.amountMinor }
-            var draft by remember(currentLimit, s.currency) {
-                mutableStateOf(currentLimit?.let { MoneyUtils.minorToPlainInput(it, s.currency) }.orEmpty())
-            }
-            val pct = if (currentLimit != null && currentLimit > 0L) {
-                ((catSpent.toDouble() / currentLimit.toDouble()) * 100.0).roundToInt()
-            } else 0
-            val barColor = when {
-                currentLimit == null || currentLimit <= 0L -> cat.color
-                pct >= 100 -> CasheroTheme.colors.red
-                pct >= s.budgetAlertThresholdPct -> CasheroTheme.colors.yellow
-                else -> CasheroTheme.colors.green
-            }
-
-            CasheroCard(contentPadding = PaddingValues(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(cat.icon, contentDescription = cat.label, tint = cat.color, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(cat.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "${MoneyUtils.formatMinor(catSpent, s.currency)} spent this month",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = CasheroTheme.colors.textMuted
+                    if (monthlyLimit > 0L) {
+                        CodexDestructiveTextButton(
+                            text = "Clear overall limit",
+                            onClick = {
+                                onSetMonthlyBudget("")
+                                showOverallEditor = false
+                            },
                         )
                     }
-                    if (currentLimit != null && currentLimit > 0L) {
-                        Surface(
-                            shape = CircleShape,
-                            color = barColor.copy(alpha = 0.16f)
-                        ) {
-                            Text(
-                                text = "$pct%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = barColor,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
                 }
-                if (currentLimit != null && currentLimit > 0L) {
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { (catSpent.toFloat() / currentLimit.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
-                        color = barColor,
-                        trackColor = CasheroTheme.colors.cardAlt,
-                        strokeCap = StrokeCap.Round,
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSetMonthlyBudget(draft)
+                    showOverallEditor = false
+                }) { Text("Save", color = c.accent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverallEditor = false }) { Text("Cancel", color = c.textSecondary) }
+            },
+        )
+    }
+
+    editingCategory?.let { cat ->
+        val currentLimit = s.categoryBudgets[cat.label]
+        var draft by remember(cat.label, currentLimit, s.currency) {
+            mutableStateOf(currentLimit?.let { MoneyUtils.minorToPlainInput(it, s.currency) }.orEmpty())
+        }
+        AlertDialog(
+            onDismissRequest = { editingCategory = null },
+            containerColor = c.card,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text(cat.label, fontWeight = FontWeight.Bold, color = c.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Monthly cap for ${cat.label}. Existing expenses stay untouched.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
                     )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
-                        label = { Text("Monthly limit") },
+                        label = { Text("Limit (${curr.code})") },
                         prefix = { Text("${curr.symbol} ") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(
-                        onClick = { onSetCategoryBudget(cat.label, draft) },
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Set")
-                    }
                     if (currentLimit != null && currentLimit > 0L) {
-                        TextButton(onClick = {
-                            draft = ""
-                            onSetCategoryBudget(cat.label, "")
-                        }) {
-                            Text("Clear", color = CasheroTheme.colors.textMuted)
-                        }
+                        CodexDestructiveTextButton(
+                            text = "Clear ${cat.label} limit",
+                            onClick = {
+                                clearCategoryTarget = cat.label
+                                editingCategory = null
+                            },
+                        )
                     }
                 }
-            }
-        }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSetCategoryBudget(cat.label, draft)
+                    editingCategory = null
+                }) { Text("Save limit", color = c.accent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCategory = null }) { Text("Cancel", color = c.textSecondary) }
+            },
+        )
+    }
+
+    clearCategoryTarget?.let { catLabel ->
+        CodexConfirmDialog(
+            title = "Clear $catLabel limit?",
+            message = "Remove the monthly cap for $catLabel? Existing expenses in this category stay untouched.",
+            confirmLabel = "Clear limit",
+            isDestructive = true,
+            onConfirm = {
+                onSetCategoryBudget(catLabel, "")
+                clearCategoryTarget = null
+            },
+            onDismiss = { clearCategoryTarget = null },
+        )
     }
 }
 
 @Composable
-private fun AlertToggleRow(
+private fun AlertSwitchLine(
     title: String,
     subtitle: String,
     checked: Boolean,
+    showDividerBelow: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, color = CasheroTheme.colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.textMuted)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+    CodexLineRow(
+        title = title,
+        subtitle = subtitle,
+        showDividerBelow = showDividerBelow,
+        trailingContent = {
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        },
+    )
 }

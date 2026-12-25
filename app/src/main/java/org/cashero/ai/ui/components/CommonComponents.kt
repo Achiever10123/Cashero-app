@@ -56,13 +56,13 @@ fun CasheroCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = containerColor,
         border = BorderStroke(
             width = if (CasheroTheme.colors.isHighContrast) 1.5.dp else 1.dp,
             color = CasheroTheme.colors.border
         ),
-        tonalElevation = if (CasheroTheme.colors.isDark) 0.dp else 1.dp,
+        tonalElevation = 0.dp,
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
     }
@@ -83,7 +83,7 @@ fun SectionLabel(
             text = text.uppercase(),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = CasheroTheme.colors.textMuted,
+            color = CasheroTheme.colors.textSecondary,
         )
         trailing?.invoke()
     }
@@ -110,7 +110,7 @@ fun StatTile(
             Text(
                 text = label.uppercase(),
                 style = MaterialTheme.typography.labelSmall,
-                color = CasheroTheme.colors.textMuted,
+                color = CasheroTheme.colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -119,8 +119,8 @@ fun StatTile(
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(accentColor.copy(alpha = 0.14f)),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (CasheroTheme.colors.isHighContrast) CasheroTheme.colors.cardHigh else CasheroTheme.colors.cardHigh),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -135,7 +135,10 @@ fun StatTile(
         Spacer(Modifier.height(8.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontFeatureSettings = "tnum",
+            ),
             fontWeight = FontWeight.Bold,
             color = CasheroTheme.colors.textPrimary,
             maxLines = 1,
@@ -158,20 +161,27 @@ fun StatTile(
 fun CategoryIconBadge(
     categoryLabel: String,
     sizeDp: Int = 40,
+    badgeIndex: Int? = null,
 ) {
     val category = ExpenseCategory.fromLabel(categoryLabel)
+    val tone = if (badgeIndex != null) {
+        CodexBadgeTone.forIndex(badgeIndex)
+    } else {
+        CodexBadgeTone.forIndex(category.ordinal)
+    }
+    val (bg, fg) = codexBadgeColors(tone)
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(category.color.copy(alpha = 0.16f)),
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = category.icon,
             contentDescription = category.label,
-            tint = category.color,
-            modifier = Modifier.size((sizeDp * 0.52f).dp)
+            tint = fg,
+            modifier = Modifier.size((sizeDp * 0.50f).dp)
         )
     }
 }
@@ -182,72 +192,87 @@ fun ExpenseRow(
     currency: String,
     onClick: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    badgeIndex: Int? = null,
+    showDividerBelow: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val category = ExpenseCategory.fromLabel(expense.category)
     val hidden = LocalPrivacyMode.current
     val walletText = expense.wallet.ifBlank { "Cash" }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        CategoryIconBadge(expense.category, sizeDp = 42)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = expense.note.ifBlank { expense.category },
-                style = MaterialTheme.typography.titleSmall,
-                color = CasheroTheme.colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "${category.label} · $walletText · ${expense.date}",
-                style = MaterialTheme.typography.bodySmall,
-                color = CasheroTheme.colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (expense.tags.isNotEmpty() || expense.recurringId != null || expense.splitOwedMinor > 0L) {
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (expense.splitOwedMinor > 0L && !expense.splitSettled) {
-                        StatusPill(
-                            "Owed ${MoneyUtils.shortOrMask(expense.splitOwedMinor, currency, hidden)}",
-                            CasheroTheme.colors.yellow
-                        )
-                    } else if (expense.splitOwedMinor > 0L) {
-                        StatusPill("Settled", CasheroTheme.colors.green)
-                    }
-                    if (expense.recurringId != null) {
-                        StatusPill("Recurring", CasheroTheme.colors.teal)
-                    }
-                    expense.tags.take(2).forEach { tag ->
-                        StatusPill("#$tag", CasheroTheme.colors.accent)
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CategoryIconBadge(expense.category, sizeDp = 40, badgeIndex = badgeIndex)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = expense.note.ifBlank { expense.category },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CasheroTheme.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${category.label} · $walletText · ${expense.date}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CasheroTheme.colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (expense.tags.isNotEmpty() || expense.recurringId != null || expense.splitOwedMinor > 0L) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (expense.splitOwedMinor > 0L && !expense.splitSettled) {
+                            StatusPill(
+                                "Owed ${MoneyUtils.shortOrMask(expense.splitOwedMinor, currency, hidden)}",
+                                CasheroTheme.colors.yellow
+                            )
+                        } else if (expense.splitOwedMinor > 0L) {
+                            StatusPill("Settled", CasheroTheme.colors.green)
+                        }
+                        if (expense.recurringId != null) {
+                            StatusPill("Recurring", CasheroTheme.colors.accent)
+                        }
+                        expense.tags.take(2).forEach { tag ->
+                            StatusPill("#$tag", CasheroTheme.colors.accent)
+                        }
                     }
                 }
             }
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = "-${MoneyUtils.formatOrMask(expense.amountMinor, currency, hidden)}",
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-            fontWeight = FontWeight.SemiBold,
-            color = CasheroTheme.colors.red,
-        )
-        if (onDelete != null) {
-            IconButton(onClick = onDelete) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete transaction",
-                    tint = CasheroTheme.colors.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "-${MoneyUtils.formatOrMask(expense.amountMinor, currency, hidden)}",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontFeatureSettings = "tnum",
+                ),
+                fontWeight = FontWeight.SemiBold,
+                color = CasheroTheme.colors.textPrimary,
+                maxLines = 1,
+            )
+            if (onDelete != null) {
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete transaction",
+                        tint = CasheroTheme.colors.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
+        }
+        if (showDividerBelow) {
+            androidx.compose.material3.HorizontalDivider(
+                color = CasheroTheme.colors.border,
+                thickness = 1.dp,
+            )
         }
     }
 }

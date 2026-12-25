@@ -68,7 +68,7 @@ class CasheroReminderWorker(
             if (!loggedToday && currentHour >= 18) {
                 val streak = FinanceEngine.computeLoggingStreakDays(workspace.expenses, today)
                 val msg = if (streak > 0) {
-                    "Keep your $streak-day logging streak alive — tap to log today's expenses."
+                    "Keep your $streak-day logging streak alive. Tap to log today's expenses."
                 } else {
                     "No expenses logged yet today. Tap to quickly track your spending."
                 }
@@ -87,13 +87,14 @@ class CasheroReminderWorker(
             val exps = FinanceEngine.monthExpenses(workspace, monthKey)
             val spent = exps.sumOf { it.amountMinor }
             val income = FinanceEngine.monthIncomeMinor(workspace, monthKey)
-            val health = FinanceEngine.computeFinancialHealth(exps, income)
+            val health = FinanceEngine.computeFinancialHealthResult(exps, income)
+            val healthPart = health.score?.let { "Health score $it/100." } ?: "Add income to unlock health score."
             NotificationHelper.postNotification(
                 applicationContext,
                 NotificationHelper.CHANNEL_CHECKIN,
                 ("bg_weekly_$monthKey-${today.dayOfYear / 7}").hashCode(),
                 "Weekly Cashero Check-In",
-                "Spent ${MoneyUtils.formatMinor(spent, settings.currency)} this month · Health score $health/100.",
+                "Spent ${MoneyUtils.formatMinor(spent, settings.currency)} this month · $healthPart",
                 targetAction = NotificationHelper.ACTION_INTEL,
             )
         }

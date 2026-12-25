@@ -88,12 +88,31 @@ object FinanceEngine {
         return payoutSum + incomeRecordSum
     }
 
+    data class FinancialHealthBreakdown(
+        val score: Int?,
+        val label: String,
+        val savingsRatePct: Int?,
+        val volatilityPct: Int?,
+        val discretionaryPct: Int?,
+        val reason: String,
+    )
+
     /**
      * Exact Cashero Financial Health formula:
-     * Weighted: savings rate (50%), volatility (25%), discretionary ratio (25%)
+     * Weighted: savings rate (50%), volatility (25%), discretionary ratio (25%).
+     * Withholds a numeric score when no income is recorded for the period.
      */
-    fun computeFinancialHealth(expenses: List<Expense>, incomeMinor: Long): Int {
-        if (incomeMinor <= 0L) return 40
+    fun computeFinancialHealthResult(expenses: List<Expense>, incomeMinor: Long): FinancialHealthBreakdown {
+        if (incomeMinor <= 0L) {
+            return FinancialHealthBreakdown(
+                score = null,
+                label = "Needs income",
+                savingsRatePct = null,
+                volatilityPct = null,
+                discretionaryPct = null,
+                reason = "Record income or a monthly payout first so Cashero can calculate your savings rate and financial health."
+            )
+        }
         val spent = expenses.sumOf { it.amountMinor }.toDouble()
         val income = incomeMinor.toDouble()
         val saved = max(0.0, income - spent)
@@ -109,11 +128,28 @@ object FinanceEngine {
         val discSpent = expenses.filter { it.category in discCats }.sumOf { it.amountMinor }.toDouble()
         val discPct = ((discSpent / income) * 100.0).coerceIn(0.0, 100.0)
 
-        val score = (savePct * 0.5 + (100.0 - volatility) * 0.25 + (100.0 - discPct) * 0.25).roundToInt()
-        return score.coerceIn(0, 100)
+        val score = (savePct * 0.5 + (100.0 - volatility) * 0.25 + (100.0 - discPct) * 0.25)
+            .roundToInt()
+            .coerceIn(0, 100)
+        val label = healthLabel(score)
+        return FinancialHealthBreakdown(
+            score = score,
+            label = label,
+            savingsRatePct = savePct.roundToInt(),
+            volatilityPct = volatility.roundToInt(),
+            discretionaryPct = discPct.roundToInt(),
+            reason = "Weighted from savings rate (50%), spending steadiness (25%), and discretionary ratio (25%)."
+        )
     }
 
-    fun healthLabel(score: Int): String = when {
+    fun computeFinancialHealthOrNull(expenses: List<Expense>, incomeMinor: Long): Int? =
+        computeFinancialHealthResult(expenses, incomeMinor).score
+
+    fun computeFinancialHealth(expenses: List<Expense>, incomeMinor: Long): Int =
+        computeFinancialHealthResult(expenses, incomeMinor).score ?: 0
+
+    fun healthLabel(score: Int?): String = when {
+        score == null -> "Needs income"
         score >= 80 -> "Thriving"
         score >= 60 -> "Healthy"
         score >= 40 -> "Watchful"

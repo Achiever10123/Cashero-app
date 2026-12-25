@@ -44,7 +44,10 @@ object ExchangeRateService {
             val keys = ratesObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                resultMap[k.uppercase()] = ratesObj.optDouble(k, 1.0)
+                val rawRate = ratesObj.optDouble(k, Double.NaN)
+                if (rawRate.isFinite() && rawRate > 0.0) {
+                    resultMap[k.uppercase()] = rawRate
+                }
             }
             synchronized(cache) {
                 cache[code] = CachedRates(base = code, rates = resultMap, fetchedAtMs = now)

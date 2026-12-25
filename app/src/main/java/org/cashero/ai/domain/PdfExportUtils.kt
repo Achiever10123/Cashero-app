@@ -27,8 +27,8 @@ object PdfExportUtils {
         val totalSpent = exps.sumOf { it.amountMinor }
         val income = FinanceEngine.monthIncomeMinor(workspace, monthKey)
         val saved = income - totalSpent
-        val health = FinanceEngine.computeFinancialHealth(exps, income)
-        val healthLabel = FinanceEngine.healthLabel(health)
+        val health = FinanceEngine.computeFinancialHealthResult(exps, income)
+        val healthText = health.score?.let { "$it/100 (${health.label})" } ?: "Needs income"
         val byCategory = exps.groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
             .entries.sortedByDescending { it.value }
@@ -72,7 +72,7 @@ object PdfExportUtils {
             Triple("INCOME", MoneyUtils.formatMinor(income, curr), accent),
             Triple("SPENT", MoneyUtils.formatMinor(totalSpent, curr), textDark),
             Triple("NET SAVED", MoneyUtils.formatMinor(saved, curr), if (saved >= 0) accent else red),
-            Triple("HEALTH", "$health/100 ($healthLabel)", accent),
+            Triple("HEALTH", healthText, accent),
         )
         cards.forEachIndexed { idx, (label, value, color) ->
             val left = MARGIN + idx * (cardW + cardGap)

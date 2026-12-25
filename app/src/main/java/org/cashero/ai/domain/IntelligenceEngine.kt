@@ -61,7 +61,10 @@ object IntelligenceEngine {
         val tagMatches = Regex("#([\\w-]+)").findAll(raw).map { it.groupValues[1] }.toList()
         val withoutTags = raw.replace(Regex("#[\\w-]+"), " ").trim()
 
-        val amountRegex = Regex("(?:[$€£₹¥₦]|USD|EUR|GBP|NGN)?\\s*(\\d{1,3}(?:,\\d{3})*(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)")
+        val amountRegex = Regex(
+            "(?:^|(?<=\\s))(?:[$€£₹¥₦]|USD|EUR|GBP|NGN|INR|CAD|AUD|JPY|CHF|CNY|AED)?\\s*(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)(?=$|\\s|[^\\d.,])",
+            RegexOption.IGNORE_CASE
+        )
         val amountMatch = amountRegex.find(withoutTags)
         val amountMinor = amountMatch?.groupValues?.get(1)?.let { MoneyUtils.toMinorUnits(it, currency) }
 
@@ -72,7 +75,7 @@ object IntelligenceEngine {
         }
 
         val cleanedNote = withoutTags
-            .replace(amountMatch?.value ?: "", "")
+            .replaceFirst(amountMatch?.value ?: "", "")
             .replace(Regex("\\b(spent|paid|bought|for|on|at|yesterday|today|dollars?|euros?|pounds?|naira)\\b", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -272,7 +275,10 @@ object IntelligenceEngine {
             }
         }
 
-        val priceMatch = Regex("(?:for|at)\\s+(?:[$€£₹¥₦]\\s*)?(\\d{1,3}(?:,\\d{3})+\\.?\\d*|\\d+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE).find(question)
+        val priceMatch = Regex(
+            "(?:for|at)\\s+(?:[$€£₹¥₦]\\s*)?(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)(?=$|\\s|[^\\d.,])",
+            RegexOption.IGNORE_CASE
+        ).find(question)
         if (Regex("\\b(afford|buy|purchase)\\b").containsMatchIn(q)) {
             val monthKey = MoneyUtils.currentMonthKey()
             val spent = FinanceEngine.monthExpenses(workspace, monthKey).sumOf { it.amountMinor }
@@ -310,8 +316,12 @@ object IntelligenceEngine {
             val monthKey = MoneyUtils.currentMonthKey()
             val exps = FinanceEngine.monthExpenses(workspace, monthKey)
             val income = FinanceEngine.monthIncomeMinor(workspace, monthKey)
-            val score = FinanceEngine.computeFinancialHealth(exps, income)
-            return "Your financial health score this month is $score/100 (${FinanceEngine.healthLabel(score)}). Spent: ${MoneyUtils.formatMinor(exps.sumOf { it.amountMinor }, currency)} vs Income: ${MoneyUtils.formatMinor(income, currency)}."
+            val health = FinanceEngine.computeFinancialHealthResult(exps, income)
+            return if (health.score == null) {
+                "Financial health score is not available yet because no income is recorded for ${MoneyUtils.monthLabel(monthKey)}. Spent so far: ${MoneyUtils.formatMinor(exps.sumOf { it.amountMinor }, currency)}. Add a monthly payout or income record to unlock your score."
+            } else {
+                "Your financial health score this month is ${health.score}/100 (${health.label}). Spent: ${MoneyUtils.formatMinor(exps.sumOf { it.amountMinor }, currency)} vs Income: ${MoneyUtils.formatMinor(income, currency)}."
+            }
         }
 
         val total30 = recent.sumOf { it.amountMinor }
@@ -375,7 +385,7 @@ object IntelligenceEngine {
     }
 
     data class LocalAnalysisSummary(
-        val score: Int,
+        val score: Int?,
         val healthLabel: String,
         val headline: String,
         val joke: String,
@@ -389,7 +399,8 @@ object IntelligenceEngine {
         val planText: String?,
     ) {
         fun asPlainText(): String = buildString {
-            appendLine("$headline (Score: $score/100, $healthLabel)")
+            val scoreText = if (score != null) "Score: $score/100, $healthLabel" else healthLabel
+            appendLine("$headline ($scoreText)")
             appendLine(joke)
             appendLine("Spent: $spentText | Income: $incomeText | Net: $netText")
             topCategory?.let { appendLine("Top spend: $it ($topCategoryDetail)") }
@@ -424,8 +435,9 @@ object IntelligenceEngine {
         val exps = FinanceEngine.monthExpenses(workspace, monthKey)
         val income = FinanceEngine.monthIncomeMinor(workspace, monthKey)
         val spent = exps.sumOf { it.amountMinor }
-        val health = FinanceEngine.computeFinancialHealth(exps, income)
-        val label = FinanceEngine.healthLabel(health)
+        val healthResult = FinanceEngine.computeFinancialHealthResult(exps, income)
+        val health = healthResult.score
+        val label = healthResult.label
         val patterns = FinanceEngine.getSpendingPatterns(workspace, monthKey, currency)
         val byCat = exps.groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
@@ -436,6 +448,7 @@ object IntelligenceEngine {
 
         val headline = when {
             exps.isEmpty() && income == 0L -> "Quiet month so far"
+            health == null -> "Add income to score this month"
             health >= 80 -> "Wallet is vibing"
             health >= 60 -> "Solid momentum"
             health >= 40 -> "Slightly spicy spending"
@@ -570,11 +583,11 @@ object IntelligenceEngine {
             nlpQuery = nlpQuery.replace("today", "").trim()
         }
 
-        Regex("(?:over|above|more than|>)\\s*(?:[$€£₹¥₦])?(\\d+(?:\\.\\d{1,2})?)").find(nlpQuery)?.let { m ->
+        Regex("(?:over|above|more than|>)\\s*(?:[$€£₹¥₦])?(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)(?=$|\\s|[^\\d.,])").find(nlpQuery)?.let { m ->
             nlpMin = MoneyUtils.toMinorUnits(m.groupValues[1], currency)
             nlpQuery = nlpQuery.replace(m.value, "").trim()
         }
-        Regex("(?:under|below|less than|<)\\s*(?:[$€£₹¥₦])?(\\d+(?:\\.\\d{1,2})?)").find(nlpQuery)?.let { m ->
+        Regex("(?:under|below|less than|<)\\s*(?:[$€£₹¥₦])?(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)(?=$|\\s|[^\\d.,])").find(nlpQuery)?.let { m ->
             nlpMax = MoneyUtils.toMinorUnits(m.groupValues[1], currency)
             nlpQuery = nlpQuery.replace(m.value, "").trim()
         }
@@ -606,7 +619,10 @@ object IntelligenceEngine {
 
     fun detectDuplicates(expenses: List<Expense>): List<DuplicateGroup> =
         expenses.filter { !it.excludedFromSpending }
-            .groupBy { "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}" }
+            .groupBy {
+                val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
+                "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey"
+            }
             .filter { it.value.size > 1 }
             .map { (key, list) -> DuplicateGroup(key, list) }
 }

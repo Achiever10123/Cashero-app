@@ -117,6 +117,7 @@ import org.cashero.ai.data.UpdateCompatibility
 import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.PdfExportUtils
+import org.cashero.ai.ui.components.CodexConfirmDialog
 import org.cashero.ai.ui.components.LocalFeedback
 import org.cashero.ai.ui.components.LocalPrivacyMode
 import org.cashero.ai.ui.components.MarkdownText
@@ -178,6 +179,7 @@ fun MainAppScaffold(
     var startQuickAddWithScan by remember { mutableStateOf(false) }
     var showNotifs by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<Expense?>(null) }
+    var pendingExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val adminFeedback by viewModel.adminFeedback.collectAsStateWithLifecycle()
     val adminAnalytics by viewModel.adminAnalytics.collectAsStateWithLifecycle()
@@ -187,6 +189,8 @@ fun MainAppScaffold(
     val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
     val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
+    val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
+    val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
 
     LaunchedEffect(activeSubDest, state.isAdmin) {
         if (activeSubDest == SubDestination.ADMIN_PANEL && !state.isAdmin) {
@@ -307,8 +311,36 @@ fun MainAppScaffold(
         }
     }
 
+    fun guardExport(action: () -> Unit) {
+        if (state.settings.hideBalances) {
+            pendingExportAction = action
+        } else {
+            action()
+        }
+    }
+
     if (!state.isLoaded) {
-        Box(Modifier.fillMaxSize().background(CasheroTheme.colors.bg))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CasheroTheme.colors.bg)
+                .padding(horizontal = 16.dp, vertical = 48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                org.cashero.ai.ui.components.CodexArtBanner(useLogo = true, height = 148.dp)
+                org.cashero.ai.ui.components.CodexGroupedCard {
+                    org.cashero.ai.ui.components.CodexSkeletonBar(widthFraction = 0.52f, height = 16.dp)
+                    Spacer(Modifier.height(10.dp))
+                    org.cashero.ai.ui.components.CodexSkeletonBar(widthFraction = 0.88f, height = 14.dp)
+                    Spacer(Modifier.height(8.dp))
+                    org.cashero.ai.ui.components.CodexSkeletonBar(widthFraction = 0.72f, height = 14.dp)
+                }
+            }
+        }
         return
     }
 
@@ -347,10 +379,10 @@ fun MainAppScaffold(
     }
 
     val topTitle = activeSubDest?.takeUnless { it == SubDestination.ADMIN_PANEL && !state.isAdmin }?.title ?: when (selectedTab) {
-        0 -> "Dashboard"
+        0 -> "Home"
         1 -> "History"
         2 -> "Insights"
-        3 -> "Cashero Intelligence"
+        3 -> "Ask Intel"
         else -> "More"
     }
 
@@ -410,31 +442,31 @@ fun MainAppScaffold(
                                 }
                             },
                             title = {
-                                Column {
-                                    Text(topTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     Text(
-                                        text = if (state.settings.demoMode) "Demo Workspace" else "Cashero · ${state.settings.currency}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = CasheroTheme.colors.textMuted
+                                        text = topTitle,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (state.settings.demoMode) {
+                                        org.cashero.ai.ui.components.CodexTag(text = "Demo")
+                                    }
                                 }
                             },
                             actions = {
                                 IconButton(
-                                    onClick = { viewModel.toggleHideBalances() },
-                                    modifier = Modifier.testTag("toggle_privacy_btn"),
+                                    onClick = { viewModel.toggleTheme() },
                                 ) {
-                                    Icon(
-                                        if (state.settings.hideBalances) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = if (state.settings.hideBalances) "Show balances" else "Hide balances",
-                                        tint = if (state.settings.hideBalances) CasheroTheme.colors.accent else CasheroTheme.colors.textSecondary,
-                                    )
-                                }
-                                IconButton(onClick = { viewModel.toggleTheme() }) {
                                     Icon(
                                         if (state.settings.theme == "dark") Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                                         contentDescription = "Toggle theme",
-                                        tint = CasheroTheme.colors.textSecondary
+                                        tint = CasheroTheme.colors.textPrimary,
+                                        modifier = Modifier.size(21.dp),
                                     )
                                 }
                                 IconButton(onClick = { showNotifs = true }) {
@@ -445,35 +477,14 @@ fun MainAppScaffold(
                                         Icon(
                                             Icons.Rounded.Notifications,
                                             contentDescription = "Notifications",
-                                            tint = CasheroTheme.colors.textSecondary
+                                            tint = CasheroTheme.colors.textPrimary,
+                                            modifier = Modifier.size(21.dp),
                                         )
                                     }
                                 }
                             }
                         )
                     },
-                    floatingActionButton = {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = activeSubDest == null && selectedTab in listOf(0, 1) && !imeOpen,
-                            enter = fadeIn() + slideInVertically { it / 2 },
-                            exit = fadeOut() + slideOutVertically { it / 2 }
-                        ) {
-                            ExtendedFloatingActionButton(
-                                onClick = {
-                                    startQuickAddWithScan = false
-                                    showQuickAdd = true
-                                },
-                                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                                text = { Text("Quick Add", fontWeight = FontWeight.Bold) },
-                                containerColor = CasheroTheme.colors.accent,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .padding(bottom = if (!useRail) 78.dp else 0.dp)
-                                    .testTag("fab_quick_add")
-                            )
-                        }
-                    }
                 ) { innerPadding ->
                     Column(
                         modifier = Modifier
@@ -577,25 +588,28 @@ fun MainAppScaffold(
                                         onUpdateTaxSettings = { r, p, inc -> viewModel.updateTaxSettings(r, p, inc) },
                                         onUpdateEmergencyTarget = { viewModel.updateEmergencyTarget(it) },
                                         onRecordFundTx = { t, a -> viewModel.recordFundTransaction(t, a) },
-                                        onExportFreelancerCsv = { shareFile("cashero-freelancer.csv", viewModel.buildFreelancerCsv(), "text/csv") },
-                                        onExportTaxCsv = { shareFile("cashero-tax-reserve.csv", viewModel.buildTaxCsv(), "text/csv") },
+                                        onExportFreelancerCsv = { guardExport { shareFile("cashero-freelancer.csv", viewModel.buildFreelancerCsv(), "text/csv") } },
+                                        onExportTaxCsv = { guardExport { shareFile("cashero-tax-reserve.csv", viewModel.buildTaxCsv(), "text/csv") } },
                                         onExportInvoicePdf = { invoice ->
-                                            runCatching {
-                                                val client = state.workspace.clients.firstOrNull { it.id == invoice.clientId }
-                                                val project = state.workspace.projects.firstOrNull { it.id == invoice.projectId }
-                                                PdfExportUtils.generateInvoicePdf(
-                                                    context = context,
-                                                    invoice = invoice,
-                                                    client = client,
-                                                    project = project,
-                                                    settings = state.settings,
-                                                )
-                                            }.onSuccess { file ->
-                                                sharePdfFile(file)
-                                            }.onFailure {
-                                                viewModel.notifyUser("Failed to export invoice PDF.")
+                                            guardExport {
+                                                runCatching {
+                                                    val client = state.workspace.clients.firstOrNull { it.id == invoice.clientId }
+                                                    val project = state.workspace.projects.firstOrNull { it.id == invoice.projectId }
+                                                    PdfExportUtils.generateInvoicePdf(
+                                                        context = context,
+                                                        invoice = invoice,
+                                                        client = client,
+                                                        project = project,
+                                                        settings = state.settings,
+                                                    )
+                                                }.onSuccess { file ->
+                                                    sharePdfFile(file)
+                                                }.onFailure {
+                                                    viewModel.notifyUser("Failed to export invoice PDF.")
+                                                }
                                             }
                                         },
+                                        onOpenSettings = { activeSubDest = SubDestination.SETTINGS },
                                     )
                                     SubDestination.GOALS -> GoalsScreen(
                                         state = state,
@@ -606,7 +620,7 @@ fun MainAppScaffold(
                                     SubDestination.RECURRING -> RecurringScreen(
                                         state = state,
                                         onAddRecurring = { n, a, c, f, d -> viewModel.addRecurring(n, a, c, f, d) },
-                                        onLogNow = { viewModel.logRecurringNow(it) },
+                                        onLogNow = { rule, force -> viewModel.logRecurringNow(rule, force) },
                                         onDelete = { viewModel.deleteRecurring(it) }
                                     )
                                     SubDestination.PAYOUTS -> PayoutsScreen(
@@ -636,9 +650,9 @@ fun MainAppScaffold(
                                         onTestChime = { viewModel.previewChime() },
                                         onSetAutoLockTimeout = { viewModel.setAutoLockTimeout(it) },
                                         onSaveBusinessDetails = { n, e, a, p -> viewModel.updateBusinessDetails(n, e, a, p) },
-                                        onExportBackupJson = { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") },
+                                        onExportBackupJson = { guardExport { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") } },
                                         onRestoreBackupJson = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
-                                        onExportCsv = { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") },
+                                        onExportCsv = { guardExport { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") } },
                                         onSyncNow = { viewModel.syncNow() },
                                         onSignOut = {
                                             coroutineScope.launch {
@@ -697,32 +711,41 @@ fun MainAppScaffold(
                                             },
                                             onEditExpense = { editingExpense = it },
                                             onSettleSplit = { viewModel.settleSplit(it) },
+                                            onTogglePrivacy = { viewModel.toggleHideBalances() },
+                                            onOpenBudgets = { activeSubDest = SubDestination.BUDGET_ALERTS },
+                                            onOpenPayouts = { activeSubDest = SubDestination.PAYOUTS },
                                         )
                                         1 -> HistoryScreen(
                                             state = state,
                                             onUpdateFilters = { viewModel.updateHistoryFilters(it) },
                                             onDeleteExpense = { viewModel.deleteExpense(it) },
                                             onEditExpense = { editingExpense = it },
-                                            onExportCsv = { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") },
-                                            onImportCsv = { csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*")) }
+                                            onExportCsv = { guardExport { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") } },
+                                            onImportCsv = { csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*")) },
+                                            onAddExpense = {
+                                                startQuickAddWithScan = false
+                                                showQuickAdd = true
+                                            },
                                         )
                                         2 -> InsightsScreen(
                                             state = state,
                                             onSelectMonth = { viewModel.selectMonth(it) },
                                             onSelectYear = { viewModel.selectYear(it) },
                                             onExportMonthlyPdf = {
-                                                runCatching {
-                                                    PdfExportUtils.generateMonthlySummaryPdf(
-                                                        context = context,
-                                                        workspace = state.workspace,
-                                                        settings = state.settings,
-                                                        monthKey = state.activeMonthKey,
-                                                    )
-                                                }.onSuccess { file ->
-                                                    viewModel.trackEvent("pdf_exported", screen = "insights")
-                                                    sharePdfFile(file)
-                                                }.onFailure {
-                                                    viewModel.notifyUser("Failed to export monthly PDF report.")
+                                                guardExport {
+                                                    runCatching {
+                                                        PdfExportUtils.generateMonthlySummaryPdf(
+                                                            context = context,
+                                                            workspace = state.workspace,
+                                                            settings = state.settings,
+                                                            monthKey = state.activeMonthKey,
+                                                        )
+                                                    }.onSuccess { file ->
+                                                        viewModel.trackEvent("pdf_exported", screen = "insights")
+                                                        sharePdfFile(file)
+                                                    }.onFailure {
+                                                        viewModel.notifyUser("Failed to export monthly PDF report.")
+                                                    }
                                                 }
                                             },
                                         )
@@ -819,52 +842,200 @@ fun MainAppScaffold(
         )
     }
 
+    pendingExportAction?.let { proceed ->
+        CodexConfirmDialog(
+            title = "Export actual amounts?",
+            message = "Privacy mode hides balances on screen and in the home widget, but exported JSON, CSV, and PDF files always contain your real unmasked amounts.",
+            confirmLabel = "Export Anyway",
+            onConfirm = {
+                pendingExportAction = null
+                proceed()
+            },
+            onDismiss = { pendingExportAction = null },
+        )
+    }
+
+    pendingRestore?.let { preview ->
+        val s = preview.summary
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissRestorePreview() },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = CasheroTheme.colors.card,
+            title = { Text("Restore Backup?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "This backup (${s.currency}, v${s.version}) contains ${s.totalRecords} records and will replace your current workspace data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CasheroTheme.colors.textSecondary,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CasheroTheme.colors.cardAlt,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("Expenses: ${s.expenseCount}", style = MaterialTheme.typography.labelMedium)
+                            Text("Payouts: ${s.payoutCount} | Income: ${s.incomeCount}", style = MaterialTheme.typography.labelMedium)
+                            Text("Goals: ${s.goalCount} | Recurring: ${s.recurringCount}", style = MaterialTheme.typography.labelMedium)
+                            Text("Debts: ${s.debtCount} | Clients: ${s.clientCount} | Invoices: ${s.invoiceCount}", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            shareFile("cashero-backup-before-restore.json", viewModel.buildBackupJson(), "application/json")
+                        }
+                    ) {
+                        Text("Save current backup first")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmPendingRestore() },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("confirm_restore_btn"),
+                ) {
+                    Text("Restore Backup")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissRestorePreview() }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    pendingCsvImport?.let { preview ->
+        val newCount = preview.toAdd.size
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissCsvImportPreview() },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = CasheroTheme.colors.card,
+            title = { Text("Preview CSV Import", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CasheroTheme.colors.cardAlt,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("Ready to import: $newCount new expense(s)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = CasheroTheme.colors.green)
+                            Text("Skipped duplicates: ${preview.duplicateCount}", style = MaterialTheme.typography.labelMedium)
+                            if (preview.ignoredCredits > 0) {
+                                Text("Ignored credit/positive rows: ${preview.ignoredCredits}", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (preview.errorCount > 0) {
+                                Text("Rows with errors: ${preview.errorCount}", style = MaterialTheme.typography.labelMedium, color = CasheroTheme.colors.red)
+                            }
+                        }
+                    }
+                    if (preview.sampleErrors.isNotEmpty()) {
+                        Text(
+                            preview.sampleErrors.joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CasheroTheme.colors.textMuted,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newCount > 0,
+                    onClick = { viewModel.confirmPendingCsvImport() },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("confirm_csv_import_btn"),
+                ) {
+                    Text(if (newCount > 0) "Import $newCount Row(s)" else "Nothing New")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissCsvImportPreview() }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showNotifs) {
-        ModalBottomSheet(onDismissRequest = { showNotifs = false }, containerColor = CasheroTheme.colors.card) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+        ModalBottomSheet(
+            onDismissRequest = { showNotifs = false },
+            containerColor = CasheroTheme.colors.bg,
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Notifications", style = MaterialTheme.typography.titleLarge)
+                    Text("Notifications", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Row {
                         TextButton(onClick = {
                             showNotifs = false
                             activeSubDest = SubDestination.BUDGET_ALERTS
-                        }) { Text("Alerts Setup") }
+                        }) { Text("Alert settings", color = CasheroTheme.colors.accent, fontWeight = FontWeight.SemiBold) }
                         if (state.workspace.notifications.isNotEmpty()) {
                             TextButton(onClick = { viewModel.clearNotifications() }) { Text("Clear all") }
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
                 if (state.workspace.notifications.isEmpty()) {
-                    Text(
-                        "No notifications yet. Budget limits, unusual spending alerts, recurring bills, and goal milestones appear here.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CasheroTheme.colors.textMuted,
-                        modifier = Modifier.padding(vertical = 20.dp)
-                    )
+                    org.cashero.ai.ui.components.CodexGroupedCard {
+                        Text(
+                            "No alerts right now. Budget warnings, recurring bills, and goal milestones show up here.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CasheroTheme.colors.textSecondary,
+                        )
+                    }
                 } else {
-                    state.workspace.notifications.forEach { n ->
-                        val tint = when (n.type) {
-                            "budget" -> CasheroTheme.colors.red
-                            "suspicious" -> CasheroTheme.colors.yellow
-                            "goal" -> CasheroTheme.colors.green
-                            else -> CasheroTheme.colors.accent
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = tint.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, tint.copy(alpha = 0.25f)),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                        ) {
-                            Text(
-                                n.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CasheroTheme.colors.textPrimary,
-                                modifier = Modifier.padding(12.dp)
+                    org.cashero.ai.ui.components.CodexGroupedCard(
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        state.workspace.notifications.forEachIndexed { idx, n ->
+                            val targetDest = when (n.type) {
+                                "budget" -> SubDestination.BUDGET_ALERTS
+                                "goal" -> SubDestination.GOALS
+                                "recurring" -> SubDestination.RECURRING
+                                else -> null
+                            }
+                            org.cashero.ai.ui.components.CodexLineRow(
+                                icon = Icons.Rounded.Notifications,
+                                title = n.message,
+                                subtitle = when (n.type) {
+                                    "budget" -> "Tap to review limits"
+                                    "goal" -> "Tap to view goal"
+                                    "recurring" -> "Tap to review bill"
+                                    else -> "In-app alert"
+                                },
+                                badgeTone = when (n.type) {
+                                    "budget" -> org.cashero.ai.ui.components.CodexBadgeTone.RED
+                                    "suspicious" -> org.cashero.ai.ui.components.CodexBadgeTone.PEACH
+                                    else -> org.cashero.ai.ui.components.CodexBadgeTone.forIndex(idx)
+                                },
+                                showChevron = targetDest != null,
+                                showDividerBelow = idx < state.workspace.notifications.lastIndex,
+                                onClick = targetDest?.let { dest ->
+                                    {
+                                        showNotifs = false
+                                        activeSubDest = dest
+                                    }
+                                },
                             )
                         }
                     }
@@ -1252,24 +1423,24 @@ private fun SlidingPillBottomBar(
 ) {
     val colors = CasheroTheme.colors
 
-    // Clean solid floating pill container without glassmorphism or backdrop blur for crisp 60/120fps scrolling.
+    // Exact Codex nav bar: 26dp white pill container, 1dp border, soft shadow, 20dp mint active pill
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp),
-        shape = CircleShape,
+            .height(66.dp),
+        shape = RoundedCornerShape(26.dp),
         color = colors.card,
         border = BorderStroke(
             width = if (colors.isHighContrast) 1.5.dp else 1.dp,
             color = colors.border,
         ),
-        shadowElevation = if (colors.isDark) 8.dp else 6.dp,
-        tonalElevation = 2.dp,
+        shadowElevation = if (colors.isDark) 6.dp else 4.dp,
+        tonalElevation = 0.dp,
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(4.dp)
+                .padding(6.dp)
         ) {
             val density = LocalDensity.current
             val tabWidth = maxWidth / tabs.size
@@ -1291,8 +1462,8 @@ private fun SlidingPillBottomBar(
                         }
                         .width(tabWidth)
                         .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(colors.accent.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.cardHigh)
                 )
             }
 
@@ -1305,7 +1476,7 @@ private fun SlidingPillBottomBar(
                         label = "nav_tab_color_$idx"
                     )
                     val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.08f else 1.0f,
+                        targetValue = if (selected) 1.06f else 1.0f,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessHigh),
                         label = "nav_tab_scale_$idx"
                     )
@@ -1313,7 +1484,7 @@ private fun SlidingPillBottomBar(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(20.dp))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,

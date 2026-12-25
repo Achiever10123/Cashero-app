@@ -4,12 +4,15 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -20,13 +23,15 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.cashero.ai.data.AuthService
 import org.cashero.ai.data.CloudSyncRepository
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.configureAppCheck
-import org.cashero.ai.domain.UserSettings
+import org.cashero.ai.domain.LegalDocuments
 import org.cashero.ai.ui.CasheroViewModel
 import org.cashero.ai.ui.MainAppScaffold
 import org.cashero.ai.ui.screens.AuthScreen
+import org.cashero.ai.ui.screens.TermsAcceptanceScreen
 import org.cashero.ai.ui.theme.CasheroTheme
 
 class MainActivity : FragmentActivity() {
@@ -49,11 +54,11 @@ class MainActivity : FragmentActivity() {
         val geminiAi = GeminiAiService()
 
         setContent {
-            val settings by app.preferences.settings.collectAsStateWithLifecycle(
-                initialValue = UserSettings()
+            val loadedSettings by app.preferences.settings.collectAsStateWithLifecycle(
+                initialValue = null
             )
-            val guestMode by app.preferences.guestMode.collectAsStateWithLifecycle(
-                initialValue = false
+            val loadedGuestMode by app.preferences.guestMode.collectAsStateWithLifecycle(
+                initialValue = null
             )
             val launchAction by launchActionFlow.collectAsStateWithLifecycle()
             var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
@@ -71,49 +76,83 @@ class MainActivity : FragmentActivity() {
             }
 
             CasheroTheme(
-                darkTheme = settings.theme == "dark",
-                highContrast = settings.highContrast,
-                textScale = settings.textScale,
+                darkTheme = (loadedSettings?.theme ?: "dark") == "dark",
+                highContrast = loadedSettings?.highContrast ?: false,
+                textScale = loadedSettings?.textScale ?: 1.0f,
             ) {
-                val user = currentUser
-                if ((user == null && !guestMode) || (user == null && showSignInOverlay)) {
-                    activeViewModel = null
-                    AuthScreen(
-                        allowSilentSignIn = !showSignInOverlay,
-                        onContinueAsGuest = {
-                            showSignInOverlay = false
-                            lifecycleScope.launch {
-                                app.preferences.setGuestMode(true)
-                            }
-                        },
-                    )
+                val settings = loadedSettings
+                val guestMode = loadedGuestMode
+                if (settings == null || guestMode == null) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = CasheroTheme.colors.bg,
+                    ) {}
                 } else {
+                    val user = currentUser
                     val isGuest = user == null
-                    val uid = user?.uid ?: "local_guest"
-                    key(uid) {
-                        val vm: CasheroViewModel = viewModel(
-                            key = uid,
-                            factory = CasheroViewModel.Factory(
-                                repository = app.repository,
-                                preferences = app.preferences,
-                                appContext = app.applicationContext,
-                                userId = uid,
-                                userDisplayName = user?.displayName ?: if (isGuest) "Guest (Local)" else null,
-                                userEmail = user?.email,
-                                isGuest = isGuest,
-                                cloudSync = cloudSync,
-                                geminiAi = geminiAi,
+                    val displayName = user?.displayName?.takeIf { it.isNotBlank() }
+                        ?: user?.email?.substringBefore("@")
+                        ?: if (isGuest) "Guest (Local)" else null
+                    val needsTermsAcceptance = !settings.termsAccepted ||
+                        settings.termsAcceptedVersion != LegalDocuments.CURRENT_TERMS_VERSION
+
+                    if ((user == null && !guestMode) || (user == null && showSignInOverlay)) {
+                        activeViewModel = null
+                        AuthScreen(
+                            allowSilentSignIn = !showSignInOverlay,
+                            onContinueAsGuest = {
+                                showSignInOverlay = false
+                                lifecycleScope.launch {
+                                    app.preferences.setGuestMode(true)
+                                }
+                            },
+                        )
+                    } else if (needsTermsAcceptance) {
+                        activeViewModel = null
+                        TermsAcceptanceScreen(
+                            accountLabel = user?.email?.takeIf { it.isNotBlank() } ?: displayName,
+                            onAccept = {
+                                lifecycleScope.launch {
+                                    app.preferences.acceptTerms(LegalDocuments.CURRENT_TERMS_VERSION)
+                                }
+                            },
+                            onDecline = {
+                                showSignInOverlay = false
+                                lifecycleScope.launch {
+                                    if (user != null) {
+                                        AuthService.signOut(app.applicationContext)
+                                    }
+                                    app.preferences.setGuestMode(false)
+                                }
+                            },
+                        )
+                    } else {
+                        val uid = user?.uid ?: "local_guest"
+                        key(uid) {
+                            val vm: CasheroViewModel = viewModel(
+                                key = uid,
+                                factory = CasheroViewModel.Factory(
+                                    repository = app.repository,
+                                    preferences = app.preferences,
+                                    appContext = app.applicationContext,
+                                    userId = uid,
+                                    userDisplayName = displayName,
+                                    userEmail = user?.email,
+                                    isGuest = isGuest,
+                                    cloudSync = cloudSync,
+                                    geminiAi = geminiAi,
+                                )
                             )
-                        )
-                        activeViewModel = vm
-                        val state by vm.uiState.collectAsStateWithLifecycle()
-                        MainAppScaffold(
-                            state = state,
-                            viewModel = vm,
-                            launchAction = launchAction,
-                            onLaunchActionHandled = { launchActionFlow.value = null },
-                            onRequestSignIn = { showSignInOverlay = true },
-                        )
+                            activeViewModel = vm
+                            val state by vm.uiState.collectAsStateWithLifecycle()
+                            MainAppScaffold(
+                                state = state,
+                                viewModel = vm,
+                                launchAction = launchAction,
+                                onLaunchActionHandled = { launchActionFlow.value = null },
+                                onRequestSignIn = { showSignInOverlay = true },
+                            )
+                        }
                     }
                 }
             }

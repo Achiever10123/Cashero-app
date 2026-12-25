@@ -1,67 +1,69 @@
 package org.cashero.ai.ui.screens
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.PieChart
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.TrendingDown
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.FinanceEngine
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.ui.CasheroUiState
-import org.cashero.ai.ui.components.CasheroCard
-import org.cashero.ai.ui.components.EmptyStateView
-import org.cashero.ai.ui.components.MonthPillRow
-import org.cashero.ai.ui.components.SectionLabel
-import org.cashero.ai.ui.components.StatTile
+import org.cashero.ai.ui.components.CodexBadgeTone
+import org.cashero.ai.ui.components.CodexBarChart
+import org.cashero.ai.ui.components.CodexBarItem
+import org.cashero.ai.ui.components.CodexDonutChart
+import org.cashero.ai.ui.components.CodexDonutSlice
+import org.cashero.ai.ui.components.CodexGroupedCard
+import org.cashero.ai.ui.components.CodexHeroCard
+import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexLineRow
+import org.cashero.ai.ui.components.CodexMonthYearPickerDialog
+import org.cashero.ai.ui.components.CodexPillChip
+import org.cashero.ai.ui.components.CodexSegmentedControl
+import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.LocalPrivacyMode
 import org.cashero.ai.ui.theme.CasheroTheme
+import org.cashero.ai.ui.theme.CodexDonutPalette
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 import java.time.LocalDate
-import kotlin.math.max
+import java.time.YearMonth
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -72,62 +74,73 @@ fun InsightsScreen(
     onExportMonthlyPdf: () -> Unit = {},
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showMonthPicker by remember { mutableStateOf(false) }
     val tabs = listOf("Charts", "Compare", "Summary", "Yearly")
 
-    Column {
+    if (showMonthPicker) {
+        CodexMonthYearPickerDialog(
+            selectedMonthKey = state.activeMonthKey,
+            onSelectMonthKey = onSelectMonth,
+            onDismiss = { showMonthPicker = false },
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                MoneyUtils.monthLabel(state.activeMonthKey),
-                style = MaterialTheme.typography.titleSmall,
-                color = CasheroTheme.colors.textSecondary,
-            )
-            Button(
-                onClick = onExportMonthlyPdf,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            Surface(
+                shape = RoundedCornerShape(13.dp),
+                color = CasheroTheme.colors.card,
+                border = BorderStroke(1.dp, CasheroTheme.colors.border),
+                modifier = Modifier
+                    .heightIn(min = 42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .clickable { showMonthPicker = true },
             ) {
-                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("PDF Report")
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = CasheroTheme.colors.accent, modifier = Modifier.size(18.dp))
+                    Text(MoneyUtils.monthLabel(state.activeMonthKey), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = CasheroTheme.colors.textSecondary, modifier = Modifier.size(18.dp))
+                }
             }
+            CodexPillChip(
+                text = "PDF report",
+                icon = Icons.Rounded.PictureAsPdf,
+                onClick = onExportMonthlyPdf,
+            )
         }
-        ScrollableTabRow(
-            selectedTabIndex = selectedTab,
-            containerColor = CasheroTheme.colors.bg,
-            contentColor = CasheroTheme.colors.accent,
-            edgePadding = 16.dp,
-            divider = { HorizontalDivider(color = CasheroTheme.colors.border) }
-        ) {
-            tabs.forEachIndexed { idx, title ->
-                Tab(
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx },
-                    text = {
-                        Text(
-                            title,
-                            fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                )
-            }
+
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            CodexSegmentedControl(
+                options = tabs,
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+                testTagPrefix = "insights_tab",
+            )
         }
 
         when (selectedTab) {
-            0 -> ChartsTab(state, onSelectMonth)
-            1 -> CompareTab(state, onSelectMonth)
-            2 -> SummaryTab(state, onSelectMonth)
+            0 -> ChartsTab(state, onExportMonthlyPdf)
+            1 -> CompareTab(state)
+            2 -> SummaryTab(state)
             3 -> YearlyTab(state, onSelectYear)
         }
     }
 }
 
 @Composable
-private fun ChartsTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
+private fun ChartsTab(state: CasheroUiState, onExportMonthlyPdf: () -> Unit) {
     val currency = state.settings.currency
+    val hidden = LocalPrivacyMode.current
     val monthKey = state.activeMonthKey
     val monthExps = remember(state.workspace, monthKey) { FinanceEngine.monthExpenses(state.workspace, monthKey) }
     val spentMinor = remember(monthExps) { monthExps.sumOf { it.amountMinor } }
@@ -136,398 +149,353 @@ private fun ChartsTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
             .map { (name, list) -> ExpenseCategory.fromLabel(name) to list.sumOf { it.amountMinor } }
             .sortedByDescending { it.second }
     }
-    val monthOptions = remember { MoneyUtils.recentMonthKeys(6).reversed() }
+    val walletTotals = remember(monthExps) { FinanceEngine.walletTotals(monthExps) }
     val last6Months = remember(state.workspace) {
         MoneyUtils.recentMonthKeys(6).map { mk ->
-            Triple(
-                mk,
-                FinanceEngine.monthIncomeMinor(state.workspace, mk),
-                FinanceEngine.monthExpenses(state.workspace, mk).sumOf { it.amountMinor }
+            val (_, zm) = MoneyUtils.parseMonthKey(mk)
+            CodexBarItem(
+                label = MoneyUtils.monthShortName(zm),
+                value = FinanceEngine.monthExpenses(state.workspace, mk).sumOf { it.amountMinor }.toFloat(),
             )
         }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        item { MonthPillRow(monthOptions, monthKey, onSelectMonth) }
-
-        // Donut Chart
-        item {
-            CasheroCard {
-                SectionLabel("Spending by Category")
-                Spacer(Modifier.height(14.dp))
+        item(key = "donut_card") {
+            CodexGroupedCard {
                 if (byCategory.isEmpty()) {
-                    EmptyStateView(
-                        icon = Icons.Rounded.PieChart,
-                        title = "No spending data yet",
-                        subtitle = "Log expenses in ${MoneyUtils.monthLabel(monthKey)} to see the breakdown."
+                    Text(
+                        "No spending recorded in ${MoneyUtils.monthLabel(monthKey)} yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CasheroTheme.colors.textSecondary,
                     )
                 } else {
+                    val top = byCategory.first()
+                    val topPct = if (spentMinor > 0L) ((top.second.toDouble() / spentMinor.toDouble()) * 100.0).roundToInt() else 0
+                    val slices = byCategory.mapIndexed { idx, (_, value) ->
+                        CodexDonutSlice(
+                            value = value.toFloat(),
+                            color = CodexDonutPalette[idx % CodexDonutPalette.size],
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Box(
-                            modifier = Modifier.size(150.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Canvas(modifier = Modifier.size(144.dp)) {
-                                val strokeWidth = 26.dp.toPx()
-                                var startAngle = -90f
-                                byCategory.forEach { (cat, value) ->
-                                    val sweep = if (spentMinor > 0L) (value.toFloat() / spentMinor.toFloat()) * 360f else 0f
-                                    drawArc(
-                                        color = cat.color,
-                                        startAngle = startAngle,
-                                        sweepAngle = max(2f, sweep - 2f),
-                                        useCenter = false,
-                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt),
-                                        topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
-                                        size = Size(size.width - strokeWidth, size.height - strokeWidth)
-                                    )
-                                    startAngle += sweep
-                                }
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("TOTAL", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
-                                Text(
-                                    MoneyUtils.formatShort(spentMinor, currency),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    fontWeight = FontWeight.Bold,
-                                    color = CasheroTheme.colors.textPrimary,
-                                )
-                            }
-                        }
-
+                        CodexDonutChart(
+                            slices = slices,
+                            centerValue = MoneyUtils.shortOrMask(spentMinor, currency, hidden),
+                            centerLabel = "Total",
+                        )
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            byCategory.take(6).forEach { (cat, total) ->
-                                val pct = if (spentMinor > 0L) ((total.toDouble() / spentMinor.toDouble()) * 100.0).roundToInt() else 0
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.size(10.dp).clip(CircleShape).background(cat.color)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            cat.label.substringBefore(" &"),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = CasheroTheme.colors.textPrimary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Text(
-                                        "$pct%",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = CasheroTheme.colors.textSecondary,
-                                    )
-                                }
-                            }
+                            Text(
+                                "Largest category",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textSecondary,
+                            )
+                            Text(
+                                top.first.label.substringBefore(" &"),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            Text(
+                                "$topPct% of monthly spend",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 6-Month Income vs Expenses Bar Chart
-        item {
-            val green = CasheroTheme.colors.green
-            val red = CasheroTheme.colors.red
-            val gridColor = CasheroTheme.colors.border
-            CasheroCard {
-                SectionLabel("Income vs Expenses (6 Months)")
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    LegendDot("Income", green)
-                    LegendDot("Expenses", red)
-                }
-                Spacer(Modifier.height(14.dp))
-                val maxVal = max(1L, last6Months.maxOf { max(it.second, it.third) }).toFloat()
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(160.dp)
+        if (byCategory.isNotEmpty()) {
+            item(key = "category_rows") {
+                CodexGroupedCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 ) {
-                    val chartH = size.height - 8.dp.toPx()
-                    drawLine(gridColor, Offset(0f, chartH), Offset(size.width, chartH), strokeWidth = 1.dp.toPx())
-                    val groupW = size.width / last6Months.size.toFloat()
-                    val barW = groupW * 0.28f
-                    last6Months.forEachIndexed { i, (_, income, expense) ->
-                        val cx = groupW * i + groupW / 2f
-                        val incH = (income.toFloat() / maxVal) * (chartH - 10.dp.toPx())
-                        val expH = (expense.toFloat() / maxVal) * (chartH - 10.dp.toPx())
-                        drawRoundRect(
-                            color = green,
-                            topLeft = Offset(cx - barW - 2.dp.toPx(), chartH - incH),
-                            size = Size(barW, max(incH, 3.dp.toPx())),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                        )
-                        drawRoundRect(
-                            color = red,
-                            topLeft = Offset(cx + 2.dp.toPx(), chartH - expH),
-                            size = Size(barW, max(expH, 3.dp.toPx())),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    last6Months.forEach { (mk, _, _) ->
-                        val (_, zm) = MoneyUtils.parseMonthKey(mk)
-                        Text(
-                            text = MoneyUtils.monthShortName(zm),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CasheroTheme.colors.textMuted,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f)
+                    byCategory.forEachIndexed { idx, (cat, total) ->
+                        val pct = if (spentMinor > 0L) ((total.toDouble() / spentMinor.toDouble()) * 100.0).roundToInt() else 0
+                        CodexLineRow(
+                            icon = cat.icon,
+                            title = cat.label,
+                            subtitle = "$pct% of spending",
+                            trailingText = MoneyUtils.formatOrMask(total, currency, hidden),
+                            badgeTone = CodexBadgeTone.forIndex(idx),
+                            showDividerBelow = idx < byCategory.lastIndex,
                         )
                     }
                 }
             }
         }
 
-        // Daily Spending Heatmap (Last 12 weeks)
-        item {
-            val today = LocalDate.now()
-            val dailyTotals = remember(state.workspace.expenses) {
-                state.workspace.expenses.filter { !it.excludedFromSpending }
-                    .groupBy { it.date }
-                    .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
-            }
-            val startDay = today.minusWeeks(11).minusDays(today.dayOfWeek.value.toLong() - 1L)
-            val maxDaily = remember(dailyTotals) { max(1L, dailyTotals.values.maxOrNull() ?: 1L).toFloat() }
-            val accent = CasheroTheme.colors.accent
-            val baseCell = CasheroTheme.colors.cardAlt
-
-            CasheroCard {
-                SectionLabel("Daily Spending Heatmap (12 Weeks)")
+        item(key = "six_month_bars") {
+            CodexGroupedCard {
+                Text(
+                    "Spending trend (6 months)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = CasheroTheme.colors.textPrimary,
+                )
                 Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                CodexBarChart(items = last6Months, highlightLast = true)
+            }
+        }
+
+        if (walletTotals.isNotEmpty()) {
+            item(key = "wallet_breakdown") {
+                CodexGroupedCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 ) {
-                    for (week in 0 until 12) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (dow in 0 until 7) {
-                                val day = startDay.plusWeeks(week.toLong()).plusDays(dow.toLong())
-                                val amt = dailyTotals[day.toString()] ?: 0L
-                                val ratio = amt.toFloat() / maxDaily
-                                val cellColor = when {
-                                    day.isAfter(today) -> Color.Transparent
-                                    amt == 0L -> baseCell
-                                    ratio < 0.25f -> accent.copy(alpha = 0.25f)
-                                    ratio < 0.50f -> accent.copy(alpha = 0.50f)
-                                    ratio < 0.75f -> accent.copy(alpha = 0.75f)
-                                    else -> accent
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(cellColor)
-                                )
-                            }
-                        }
+                    Text(
+                        "Spending by wallet",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = CasheroTheme.colors.textPrimary,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+                    )
+                    walletTotals.forEachIndexed { idx, (walletName, total) ->
+                        CodexLineRow(
+                            icon = Icons.Rounded.AccountBalanceWallet,
+                            title = walletName,
+                            trailingText = MoneyUtils.formatOrMask(total, currency, hidden),
+                            badgeTone = CodexBadgeTone.forIndex(idx),
+                            showDividerBelow = idx < walletTotals.lastIndex,
+                        )
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text("Less", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
-                    listOf(baseCell, accent.copy(0.25f), accent.copy(0.5f), accent.copy(0.75f), accent).forEach { c ->
-                        Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(c))
-                    }
-                    Text("More", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
                 }
             }
         }
 
-        item { Spacer(Modifier.height(104.dp)) }
+        item(key = "export_card") {
+            CodexSoftButton(
+                text = "Export monthly PDF report",
+                icon = Icons.Rounded.PictureAsPdf,
+                onClick = onExportMonthlyPdf,
+            )
+        }
     }
 }
 
 @Composable
-private fun CompareTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
+private fun CompareTab(state: CasheroUiState) {
     val currency = state.settings.currency
+    val hidden = LocalPrivacyMode.current
     val monthKey = state.activeMonthKey
     val prevKey = MoneyUtils.offsetMonthKey(monthKey, -1)
-    val currExps = remember(state.workspace, monthKey) { FinanceEngine.monthExpenses(state.workspace, monthKey) }
-    val prevExps = remember(state.workspace, prevKey) { FinanceEngine.monthExpenses(state.workspace, prevKey) }
-    val monthOptions = remember { MoneyUtils.recentMonthKeys(6).reversed() }
+    val currentMonthKey = remember { MoneyUtils.currentMonthKey() }
+    val (y, zm) = remember(monthKey) { MoneyUtils.parseMonthKey(monthKey) }
+    val (py, pzm) = remember(prevKey) { MoneyUtils.parseMonthKey(prevKey) }
+    val maxDayCurr = remember(y, zm) { YearMonth.of(y, zm + 1).lengthOfMonth() }
+    val maxDayPrev = remember(py, pzm) { YearMonth.of(py, pzm + 1).lengthOfMonth() }
+    val cutoffDay = remember(monthKey, currentMonthKey, maxDayCurr) {
+        if (monthKey == currentMonthKey) LocalDate.now().dayOfMonth.coerceAtLeast(1) else maxDayCurr
+    }
+    val prevCutoff = minOf(cutoffDay, maxDayPrev)
 
-    val savingsTrend = remember(state.workspace) {
-        MoneyUtils.recentMonthKeys(6).map { mk ->
-            val inc = FinanceEngine.monthIncomeMinor(state.workspace, mk)
-            val exp = FinanceEngine.monthExpenses(state.workspace, mk).sumOf { it.amountMinor }
-            val rate = if (inc > 0L) (((inc - exp).toDouble() / inc.toDouble()) * 100.0).coerceIn(-100.0, 100.0) else 0.0
-            mk to rate.toFloat()
+    // Equal date-range comparison matching Codex page 43
+    val currExps = remember(state.workspace, monthKey, cutoffDay) {
+        FinanceEngine.monthExpenses(state.workspace, monthKey).filter { exp ->
+            val d = exp.date.takeLast(2).toIntOrNull() ?: 1
+            d <= cutoffDay
         }
+    }
+    val prevExps = remember(state.workspace, prevKey, prevCutoff) {
+        FinanceEngine.monthExpenses(state.workspace, prevKey).filter { exp ->
+            val d = exp.date.takeLast(2).toIntOrNull() ?: 1
+            d <= prevCutoff
+        }
+    }
+    val currTotal = remember(currExps) { currExps.sumOf { it.amountMinor } }
+    val prevTotal = remember(prevExps) { prevExps.sumOf { it.amountMinor } }
+    val delta = currTotal - prevTotal
+    val currShort = MoneyUtils.monthShortName(zm)
+    val prevShort = MoneyUtils.monthShortName(pzm)
+    val rangeLabel = "1-$cutoffDay $currShort vs 1-$prevCutoff $prevShort"
+    val changeLabel = when {
+        prevTotal == 0L && currTotal == 0L -> "No change"
+        prevTotal == 0L -> "New spend"
+        else -> {
+            val pct = ((delta.toDouble() / prevTotal.toDouble()) * 100.0).roundToInt()
+            if (pct >= 0) "+$pct%" else "$pct%"
+        }
+    }
+
+    val categoryDeltas = remember(currExps, prevExps) {
+        ExpenseCategory.entries.mapNotNull { cat ->
+            val c = currExps.filter { it.category == cat.label }.sumOf { it.amountMinor }
+            val p = prevExps.filter { it.category == cat.label }.sumOf { it.amountMinor }
+            if (c > 0L || p > 0L) Triple(cat, c, p) else null
+        }.sortedByDescending { abs(it.second - it.third) }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        item { MonthPillRow(monthOptions, monthKey, onSelectMonth) }
+        item(key = "compare_hero") {
+            CodexHeroCard(
+                eyebrow = "Spending change",
+                primaryValue = changeLabel,
+                subtitle = rangeLabel,
+                leftLabel = "$prevShort (1-$prevCutoff)",
+                leftValue = MoneyUtils.formatOrMask(prevTotal, currency, hidden),
+                rightLabel = "$currShort (1-$cutoffDay)",
+                rightValue = MoneyUtils.formatOrMask(currTotal, currency, hidden),
+            )
+        }
 
-        item {
-            CasheroCard {
-                SectionLabel("${MoneyUtils.monthLabel(monthKey)} vs ${MoneyUtils.monthLabel(prevKey)}")
-                Spacer(Modifier.height(12.dp))
-                ExpenseCategory.entries.forEachIndexed { idx, cat ->
-                    val curr = currExps.filter { it.category == cat.label }.sumOf { it.amountMinor }
-                    val prev = prevExps.filter { it.category == cat.label }.sumOf { it.amountMinor }
-                    if (curr > 0L || prev > 0L) {
-                        val deltaText = when {
-                            prev == 0L && curr > 0L -> "NEW"
-                            prev > 0L -> {
-                                val pct = (((curr - prev).toDouble() / prev.toDouble()) * 100.0).roundToInt()
+        item(key = "compare_chart") {
+            CodexGroupedCard {
+                CodexBarChart(
+                    items = listOf(
+                        CodexBarItem("1-$prevCutoff $prevShort", prevTotal.toFloat()),
+                        CodexBarItem("1-$cutoffDay $currShort", currTotal.toFloat()),
+                    ),
+                    height = 132.dp,
+                    highlightLast = true,
+                )
+            }
+        }
+
+        item(key = "compare_hint") {
+            CodexHintBox(
+                text = "Comparing the same day range avoids misleading dips when the current month is still in progress.",
+            )
+        }
+
+        if (categoryDeltas.isNotEmpty()) {
+            item(key = "compare_categories") {
+                CodexGroupedCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    categoryDeltas.forEachIndexed { idx, (cat, curr, prev) ->
+                        val diff = curr - prev
+                        val pctText = when {
+                            prev == 0L -> "New"
+                            else -> {
+                                val pct = ((diff.toDouble() / prev.toDouble()) * 100.0).roundToInt()
                                 if (pct >= 0) "+$pct%" else "$pct%"
                             }
-                            else -> "—"
                         }
-                        val deltaColor = if (curr > prev) CasheroTheme.colors.red else CasheroTheme.colors.green
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(cat.icon, contentDescription = null, tint = cat.color, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(cat.label, style = MaterialTheme.typography.bodyMedium, color = CasheroTheme.colors.textPrimary)
-                                Text(
-                                    "${MoneyUtils.formatMinor(prev, currency)} → ${MoneyUtils.formatMinor(curr, currency)}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = CasheroTheme.colors.textMuted,
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = deltaColor.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    deltaText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = deltaColor,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        if (idx < ExpenseCategory.entries.lastIndex) HorizontalDivider(color = CasheroTheme.colors.border)
+                        CodexLineRow(
+                            icon = cat.icon,
+                            title = cat.label,
+                            subtitle = "${MoneyUtils.shortOrMask(prev, currency, hidden)} to ${MoneyUtils.shortOrMask(curr, currency, hidden)}",
+                            trailingText = pctText,
+                            trailingColor = if (diff > 0L) CasheroTheme.colors.red else CasheroTheme.colors.green,
+                            badgeTone = CodexBadgeTone.forIndex(idx),
+                            showDividerBelow = idx < categoryDeltas.lastIndex,
+                        )
                     }
                 }
             }
         }
-
-        // Savings Rate Trend Line
-        item {
-            val lineColor = CasheroTheme.colors.accent
-            val gridColor = CasheroTheme.colors.border
-            CasheroCard {
-                SectionLabel("Savings Rate Trend (6 Months)")
-                Spacer(Modifier.height(14.dp))
-                Canvas(modifier = Modifier.fillMaxWidth().height(140.dp)) {
-                    val midY = size.height / 2f
-                    drawLine(gridColor, Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.dp.toPx())
-                    if (savingsTrend.size >= 2) {
-                        val path = Path()
-                        val stepX = size.width / (savingsTrend.size - 1).toFloat()
-                        savingsTrend.forEachIndexed { idx, (_, rate) ->
-                            val x = idx * stepX
-                            val y = (midY - (rate / 100f) * (size.height * 0.42f)).coerceIn(8f, size.height - 8f)
-                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                            drawCircle(lineColor, radius = 4.dp.toPx(), center = Offset(x, y))
-                        }
-                        drawPath(path, color = lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    savingsTrend.forEach { (mk, rate) ->
-                        val (_, zm) = MoneyUtils.parseMonthKey(mk)
-                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("${rate.roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textPrimary)
-                            Text(MoneyUtils.monthShortName(zm), style = MaterialTheme.typography.labelSmall, color = CasheroTheme.colors.textMuted)
-                        }
-                    }
-                }
-            }
-        }
-
-        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 
 @Composable
-private fun SummaryTab(state: CasheroUiState, onSelectMonth: (String) -> Unit) {
+private fun SummaryTab(state: CasheroUiState) {
     val currency = state.settings.currency
+    val hidden = LocalPrivacyMode.current
     val monthKey = state.activeMonthKey
     val monthExps = remember(state.workspace, monthKey) { FinanceEngine.monthExpenses(state.workspace, monthKey) }
     val income = remember(state.workspace, monthKey) { FinanceEngine.monthIncomeMinor(state.workspace, monthKey) }
     val spent = remember(monthExps) { monthExps.sumOf { it.amountMinor } }
-    val saved = income - spent
-    val avgTx = if (monthExps.isNotEmpty()) spent / monthExps.size else 0L
-    val largest = monthExps.maxByOrNull { it.amountMinor }
-    val score = FinanceEngine.computeFinancialHealth(monthExps, income)
-    val monthOptions = remember { MoneyUtils.recentMonthKeys(6).reversed() }
+    val net = income - spent
+    val savingsRateText = if (income > 0L) "${((net.toDouble() / income.toDouble()) * 100.0).roundToInt()}%" else "Needs income"
+    val health = remember(monthExps, income) { FinanceEngine.computeFinancialHealthResult(monthExps, income) }
+    var expandHealth by remember { mutableStateOf(false) }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        item { MonthPillRow(monthOptions, monthKey, onSelectMonth) }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("Income", MoneyUtils.formatMinor(income, currency), accentColor = CasheroTheme.colors.green, modifier = Modifier.weight(1f))
-                StatTile("Spent", MoneyUtils.formatMinor(spent, currency), accentColor = CasheroTheme.colors.red, modifier = Modifier.weight(1f))
-            }
+        item(key = "summary_hero") {
+            CodexHeroCard(
+                eyebrow = "Net cash flow",
+                primaryValue = MoneyUtils.formatOrMask(net, currency, hidden),
+                subtitle = MoneyUtils.monthLabel(monthKey),
+                leftLabel = "Income",
+                leftValue = MoneyUtils.formatOrMask(income, currency, hidden),
+                rightLabel = "Expenses",
+                rightValue = MoneyUtils.formatOrMask(spent, currency, hidden),
+            )
         }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("Net Saved", MoneyUtils.formatMinor(saved, currency), accentColor = CasheroTheme.colors.accent, modifier = Modifier.weight(1f))
-                StatTile("Health Score", "$score / 100", subtitle = FinanceEngine.healthLabel(score), modifier = Modifier.weight(1f))
-            }
-        }
-        item {
-            CasheroCard {
-                SectionLabel("Key Metrics")
-                Spacer(Modifier.height(10.dp))
-                SummaryMetricLine("Transactions recorded", "${monthExps.size}")
-                SummaryMetricLine("Average transaction", MoneyUtils.formatMinor(avgTx, currency))
-                if (largest != null) {
-                    SummaryMetricLine(
-                        "Largest expense",
-                        "${largest.note.ifBlank { largest.category }} (${MoneyUtils.formatMinor(largest.amountMinor, currency)})"
-                    )
+
+        item(key = "summary_rows") {
+            CodexGroupedCard(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                CodexLineRow(
+                    icon = Icons.Rounded.TrendingUp,
+                    title = "Income",
+                    trailingText = MoneyUtils.formatOrMask(income, currency, hidden),
+                    trailingColor = CasheroTheme.colors.green,
+                    badgeTone = CodexBadgeTone.MINT,
+                    showDividerBelow = true,
+                )
+                CodexLineRow(
+                    icon = Icons.Rounded.TrendingDown,
+                    title = "Expenses",
+                    trailingText = MoneyUtils.formatOrMask(spent, currency, hidden),
+                    badgeTone = CodexBadgeTone.PEACH,
+                    showDividerBelow = true,
+                )
+                CodexLineRow(
+                    icon = Icons.Rounded.CalendarMonth,
+                    title = "Savings rate",
+                    trailingText = savingsRateText,
+                    badgeTone = CodexBadgeTone.LAVENDER,
+                    showDividerBelow = true,
+                )
+                CodexLineRow(
+                    icon = Icons.Rounded.Favorite,
+                    title = "Financial health",
+                    subtitle = health.label,
+                    trailingText = health.score?.let { "$it/100" } ?: "Add income",
+                    badgeTone = CodexBadgeTone.MINT,
+                    showChevron = true,
+                    onClick = { expandHealth = !expandHealth },
+                )
+                AnimatedVisibility(visible = expandHealth) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HorizontalDivider(color = CasheroTheme.colors.border)
+                        if (health.score == null) {
+                            CodexHintBox(
+                                text = "Add at least one income entry for this month to calculate a health score.",
+                                isWarning = true,
+                            )
+                        } else {
+                            CodexHintBox(
+                                text = "Health reflects your savings ratio and spending spread across ${monthExps.size} transaction(s).",
+                            )
+                        }
+                    }
                 }
-                if (income > 0L) {
-                    val rate = ((saved.toDouble() / income.toDouble()) * 100.0).roundToInt()
-                    SummaryMetricLine("Savings rate", "$rate%")
-                }
             }
         }
-        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 
 @Composable
 private fun YearlyTab(state: CasheroUiState, onSelectYear: (Int) -> Unit) {
     val currency = state.settings.currency
+    val hidden = LocalPrivacyMode.current
     val year = state.activeYear
     val years = remember {
         val current = LocalDate.now().year
@@ -543,134 +511,68 @@ private fun YearlyTab(state: CasheroUiState, onSelectYear: (Int) -> Unit) {
     }
     val yearIncome = monthlyRows.sumOf { it.second }
     val yearSpent = monthlyRows.sumOf { it.third }
-    val yearSaved = yearIncome - yearSpent
-    val yearExpenses = remember(state.workspace, year) {
-        state.workspace.expenses.filter { !it.excludedFromSpending && it.date.startsWith("$year-") }
-    }
-    val byCat = remember(yearExpenses) {
-        yearExpenses.groupBy { it.category }
-            .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
-            .entries.sortedByDescending { it.value }
-    }
+    val yearNet = yearIncome - yearSpent
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        item {
+        item(key = "year_pills") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 years.forEach { y ->
-                    val selected = y == year
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) CasheroTheme.colors.accent else CasheroTheme.colors.cardAlt,
-                        modifier = Modifier.clip(CircleShape).clickable { onSelectYear(y) }
-                    ) {
-                        Text(
-                            y.toString(),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else CasheroTheme.colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                        )
-                    }
+                    CodexPillChip(
+                        text = y.toString(),
+                        selected = y == year,
+                        onClick = { onSelectYear(y) },
+                    )
                 }
             }
         }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("Year Income", MoneyUtils.formatShort(yearIncome, currency), modifier = Modifier.weight(1f))
-                StatTile("Year Spent", MoneyUtils.formatShort(yearSpent, currency), modifier = Modifier.weight(1f))
-                StatTile("Net", MoneyUtils.formatShort(yearSaved, currency), modifier = Modifier.weight(1f))
+
+        item(key = "year_hero") {
+            CodexHeroCard(
+                eyebrow = "$year net cash flow",
+                primaryValue = MoneyUtils.formatOrMask(yearNet, currency, hidden),
+                leftLabel = "Income",
+                leftValue = MoneyUtils.shortOrMask(yearIncome, currency, hidden),
+                rightLabel = "Expenses",
+                rightValue = MoneyUtils.shortOrMask(yearSpent, currency, hidden),
+            )
+        }
+
+        item(key = "year_chart") {
+            CodexGroupedCard {
+                Text(
+                    "Monthly spending ($year)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = CasheroTheme.colors.textPrimary,
+                )
+                Spacer(Modifier.height(12.dp))
+                CodexBarChart(
+                    items = monthlyRows.map { (m, _, exp) ->
+                        CodexBarItem(MoneyUtils.monthShortName(m).take(1), exp.toFloat())
+                    },
+                    height = 128.dp,
+                    highlightLast = false,
+                )
             }
         }
-        item {
-            CasheroCard {
-                SectionLabel("Monthly Breakdown · $year")
-                Spacer(Modifier.height(10.dp))
+
+        item(key = "year_rows") {
+            CodexGroupedCard(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            ) {
                 monthlyRows.forEachIndexed { idx, (m, inc, exp) ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(MoneyUtils.monthShortName(m), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(42.dp))
-                        Text(
-                            "+${MoneyUtils.formatShort(inc, currency)}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = CasheroTheme.colors.green,
-                            modifier = Modifier.weight(1f),
-                            textAlign = TextAlign.End
-                        )
-                        Text(
-                            "-${MoneyUtils.formatShort(exp, currency)}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = CasheroTheme.colors.red,
-                            modifier = Modifier.weight(1f),
-                            textAlign = TextAlign.End
-                        )
-                        Text(
-                            MoneyUtils.formatShort(inc - exp, currency),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (inc >= exp) CasheroTheme.colors.textPrimary else CasheroTheme.colors.red,
-                            modifier = Modifier.weight(1f),
-                            textAlign = TextAlign.End
-                        )
-                    }
-                    if (idx < 11) HorizontalDivider(color = CasheroTheme.colors.border)
+                    CodexLineRow(
+                        title = MoneyUtils.monthShortName(m),
+                        subtitle = "+${MoneyUtils.shortOrMask(inc, currency, hidden)} · -${MoneyUtils.shortOrMask(exp, currency, hidden)}",
+                        trailingText = MoneyUtils.shortOrMask(inc - exp, currency, hidden),
+                        trailingColor = if (inc >= exp) CasheroTheme.colors.green else CasheroTheme.colors.red,
+                        showDividerBelow = idx < 11,
+                    )
                 }
             }
         }
-        if (byCat.isNotEmpty()) {
-            item {
-                CasheroCard {
-                    SectionLabel("Full Year Categories")
-                    Spacer(Modifier.height(10.dp))
-                    byCat.forEach { (catName, total) ->
-                        val cat = ExpenseCategory.fromLabel(catName)
-                        val ratio = if (yearSpent > 0L) total.toFloat() / yearSpent.toFloat() else 0f
-                        Column(modifier = Modifier.padding(vertical = 5.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(cat.label, style = MaterialTheme.typography.bodySmall)
-                                Text(MoneyUtils.formatMinor(total, currency), style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily))
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { ratio.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                                color = cat.color,
-                                trackColor = CasheroTheme.colors.cardAlt
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        item { Spacer(Modifier.height(104.dp)) }
-    }
-}
-
-@Composable
-private fun LegendDot(label: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-        Text(label, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.textSecondary)
-    }
-}
-
-@Composable
-private fun SummaryMetricLine(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = CasheroTheme.colors.textSecondary)
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-            fontWeight = FontWeight.SemiBold,
-            color = CasheroTheme.colors.textPrimary,
-            textAlign = TextAlign.End
-        )
     }
 }

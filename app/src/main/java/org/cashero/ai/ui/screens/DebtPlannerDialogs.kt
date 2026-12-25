@@ -1,5 +1,6 @@
 package org.cashero.ai.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,8 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -32,6 +33,8 @@ import org.cashero.ai.domain.DebtAccount
 import org.cashero.ai.domain.DebtCategory
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.domain.SupportedCurrency
+import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexPillChip
 import org.cashero.ai.ui.theme.CasheroTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -52,6 +55,7 @@ fun DebtFormDialog(
         note: String,
     ) -> Unit,
 ) {
+    val c = CasheroTheme.colors
     val curr = SupportedCurrency.fromCode(currencyCode)
     var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
     var category by remember(existing?.id) { mutableStateOf(existing?.category ?: DebtCategory.CREDIT_CARD.label) }
@@ -79,10 +83,13 @@ fun DebtFormDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = c.card,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Text(
-                if (existing == null) "Add Debt Account" else "Edit Debt Account",
+                if (existing == null) "Add debt account" else "Edit debt account",
                 fontWeight = FontWeight.Bold,
+                color = c.textPrimary,
             )
         },
         text = {
@@ -103,18 +110,18 @@ fun DebtFormDialog(
 
                 Text(
                     "Category",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = CasheroTheme.colors.textMuted,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = c.textSecondary,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DebtCategory.allLabels.forEach { cat ->
-                        FilterChip(
+                        CodexPillChip(
+                            text = cat,
                             selected = category == cat,
                             onClick = { category = cat },
-                            label = { Text(cat) },
                         )
                     }
                 }
@@ -179,7 +186,7 @@ fun DebtFormDialog(
             }
         },
         confirmButton = {
-            Button(
+            TextButton(
                 onClick = {
                     onSave(
                         existing?.id,
@@ -195,14 +202,17 @@ fun DebtFormDialog(
                     onDismiss()
                 },
                 enabled = canSave,
-                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("debt_save_btn"),
             ) {
-                Text(if (existing == null) "Add Debt" else "Save")
+                Text(
+                    if (existing == null) "Add debt" else "Save",
+                    color = if (canSave) c.accent else c.textMuted,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.textSecondary) }
         },
     )
 }
@@ -214,21 +224,23 @@ fun DebtPaymentDialog(
     onDismiss: () -> Unit,
     onLogPayment: (debtId: String, amountInput: String, recordExpense: Boolean) -> Unit,
 ) {
+    val c = CasheroTheme.colors
     val curr = SupportedCurrency.fromCode(currencyCode)
     var amount by remember(debt.id) {
         mutableStateOf(MoneyUtils.minorToPlainInput(minOf(debt.minimumPaymentMinor, debt.balanceMinor), currencyCode))
     }
     var alsoLogExpense by remember { mutableStateOf(false) }
+    val valid = (MoneyUtils.toMinorUnits(amount, currencyCode) ?: 0L) > 0L
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pay ${debt.name}", fontWeight = FontWeight.Bold) },
+        containerColor = c.card,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text("Pay ${debt.name}", fontWeight = FontWeight.Bold, color = c.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Remaining balance: ${MoneyUtils.formatMinor(debt.balanceMinor, currencyCode)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CasheroTheme.colors.textSecondary,
+                CodexHintBox(
+                    text = "Remaining balance: ${MoneyUtils.formatMinor(debt.balanceMinor, currencyCode)}",
                 )
                 OutlinedTextField(
                     value = amount,
@@ -239,30 +251,51 @@ fun DebtPaymentDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("debt_payment_amount_input"),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = alsoLogExpense,
-                        onClick = { alsoLogExpense = !alsoLogExpense },
-                        label = { Text("Also log as expense") },
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { alsoLogExpense = !alsoLogExpense },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(
+                        checked = alsoLogExpense,
+                        onCheckedChange = { alsoLogExpense = it },
                     )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Also log as expense",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = c.textPrimary,
+                        )
+                        Text(
+                            "Adds a matching entry to your expense history.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.textSecondary,
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            Button(
+            TextButton(
                 onClick = {
                     onLogPayment(debt.id, amount, alsoLogExpense)
                     onDismiss()
                 },
-                enabled = (MoneyUtils.toMinorUnits(amount, currencyCode) ?: 0L) > 0L,
-                shape = RoundedCornerShape(10.dp),
+                enabled = valid,
                 modifier = Modifier.testTag("debt_confirm_payment_btn"),
             ) {
-                Text("Record Payment")
+                Text(
+                    "Record payment",
+                    color = if (valid) c.accent else c.textMuted,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.textSecondary) }
         },
     )
 }

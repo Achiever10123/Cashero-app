@@ -19,8 +19,9 @@ class CasheroSummaryWidget : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val spent = prefs.getString(KEY_SPENT, "$0.00") ?: "$0.00"
-        val budget = prefs.getString(KEY_BUDGET, "Tap to track spending") ?: "Tap to track spending"
+        val hidden = prefs.getBoolean(KEY_HIDDEN, false)
+        val spent = if (hidden) "Hidden" else (prefs.getString(KEY_SPENT, "$0.00") ?: "$0.00")
+        val budget = if (hidden) "Amounts hidden for privacy" else (prefs.getString(KEY_BUDGET, "Tap to track spending") ?: "Tap to track spending")
         val month = prefs.getString(KEY_MONTH, MoneyUtils.monthLabel(MoneyUtils.currentMonthKey()))
             ?: "This Month"
         appWidgetIds.forEach { id ->
@@ -33,6 +34,7 @@ class CasheroSummaryWidget : AppWidgetProvider() {
         private const val KEY_SPENT = "spent_text"
         private const val KEY_BUDGET = "budget_text"
         private const val KEY_MONTH = "month_text"
+        private const val KEY_HIDDEN = "privacy_hidden"
 
         const val ACTION_INTEL = "org.cashero.ai.ACTION_INTEL"
         const val ACTION_QUICK_ADD = "org.cashero.ai.ACTION_QUICK_ADD"
@@ -45,6 +47,7 @@ class CasheroSummaryWidget : AppWidgetProvider() {
             monthlyBudgetMinor: Long?,
             currency: String,
             monthKey: String,
+            hideBalances: Boolean = false,
         ) {
             val spentText = "${MoneyUtils.formatMinor(spentMinor, currency)} spent"
             val budgetText = if (monthlyBudgetMinor != null && monthlyBudgetMinor > 0L) {
@@ -60,12 +63,16 @@ class CasheroSummaryWidget : AppWidgetProvider() {
                 .putString(KEY_SPENT, spentText)
                 .putString(KEY_BUDGET, budgetText)
                 .putString(KEY_MONTH, monthText)
+                .putBoolean(KEY_HIDDEN, hideBalances)
                 .apply()
+
+            val displaySpent = if (hideBalances) "Hidden" else spentText
+            val displayBudget = if (hideBalances) "Amounts hidden for privacy" else budgetText
 
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, CasheroSummaryWidget::class.java))
             if (ids.isNotEmpty()) {
-                val views = buildViews(context, spentText, budgetText, monthText)
+                val views = buildViews(context, displaySpent, displayBudget, monthText)
                 ids.forEach { manager.updateAppWidget(it, views) }
             }
         }

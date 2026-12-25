@@ -5,85 +5,76 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
-import android.util.Log
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
-import androidx.credentials.exceptions.GetCredentialUnsupportedException
-import androidx.credentials.exceptions.NoCredentialException
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
-import com.google.firebase.Firebase
-import com.google.firebase.FirebaseNetworkException
-import com.google.firebase.auth.FirebaseAuthException
-import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.auth
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withContext
-import org.cashero.ai.R
-import org.cashero.ai.data.AppUpdateManager
+import org.cashero.ai.data.AuthErrorInfo
+import org.cashero.ai.data.AuthService
+import org.cashero.ai.ui.components.CodexArtBanner
+import org.cashero.ai.ui.components.CodexGroupedCard
+import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexPrimaryButton
+import org.cashero.ai.ui.components.CodexSegmentedControl
+import org.cashero.ai.ui.components.CodexSoftButton
 import org.cashero.ai.ui.theme.CasheroTheme
-
-private const val TAG = "AuthScreen"
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -91,202 +82,8 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-suspend fun signOutOfFirebase(context: Context) = withContext(NonCancellable) {
-    runCatching { Firebase.auth.signOut() }
-        .onFailure { Log.w(TAG, "Firebase signOut warning", it) }
-    runCatching {
-        CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
-    }.onFailure { Log.w(TAG, "clearCredentialState warning", it) }
-}
-
-private suspend fun exchangeGoogleIdToken(idToken: String) {
-    val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
-    Firebase.auth.signInWithCredential(firebaseCredential).await()
-}
-
-private data class SignInErrorInfo(
-    val title: String,
-    val message: String,
-    val diagnosticDetails: String,
-)
-
-private fun buildSignInErrorInfo(
-    context: Context,
-    exception: Throwable,
-): SignInErrorInfo {
-    val raw = exception.message.orEmpty()
-    val lower = raw.lowercase()
-    val sha1 = AppUpdateManager.getInstalledSigningSha1(context) ?: "unknown"
-    val details = "Type: ${exception::class.java.simpleName}\nMessage: $raw\nSHA-1: $sha1\nPackage: ${context.packageName}"
-
-    return when {
-        exception is FirebaseNetworkException || lower.contains("network") || lower.contains("timeout") -> {
-            SignInErrorInfo(
-                title = "Connection issue",
-                message = "Could not reach Google or Firebase. Check your internet connection and try again.",
-                diagnosticDetails = details,
-            )
-        }
-        lower.contains("28444") || lower.contains("developer console") || lower.contains("developer_error") ||
-            lower.contains("reauth failed") || lower.contains("12500") || lower.contains("sha-1") ||
-            lower.contains("not authorized") -> {
-            SignInErrorInfo(
-                title = "App signing key not registered",
-                message = "Google Sign-In rejected this build's signing key. Register this SHA-1 in Firebase Console (Project Settings > Android app), or install the build signed with the original keystore:\nSHA-1: $sha1",
-                diagnosticDetails = details,
-            )
-        }
-        exception is NoCredentialException -> {
-            SignInErrorInfo(
-                title = "No Google account available",
-                message = "No Gmail account could be used by Google Play Services. Make sure a Google account is signed in under Android Settings > Accounts, then retry.",
-                diagnosticDetails = details,
-            )
-        }
-        exception is GetCredentialProviderConfigurationException || exception is GetCredentialUnsupportedException -> {
-            SignInErrorInfo(
-                title = "Google Play Services issue",
-                message = "Credential Manager is unavailable or outdated on this device. Update Google Play Services and try again.",
-                diagnosticDetails = details,
-            )
-        }
-        exception is GoogleIdTokenParsingException -> {
-            SignInErrorInfo(
-                title = "Invalid Google token",
-                message = "Could not read the Google sign-in token. Update Google Play Services and retry.",
-                diagnosticDetails = details,
-            )
-        }
-        exception is FirebaseAuthException -> {
-            SignInErrorInfo(
-                title = "Firebase sign-in failed (${exception.errorCode})",
-                message = raw.ifBlank { "Firebase rejected the Google credential. Please try again." },
-                diagnosticDetails = details,
-            )
-        }
-        else -> {
-            SignInErrorInfo(
-                title = "Sign-in failed",
-                message = raw.ifBlank { "Google Sign-In could not complete. Please try again or continue without signing in." },
-                diagnosticDetails = details,
-            )
-        }
-    }
-}
-
-private suspend fun attemptSilentGoogleSignIn(context: Context) {
-    val activity = context.findActivity() ?: return
-    val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
-        ?.takeIf { it.isNotBlank() } ?: return
-    val option = GetGoogleIdOption.Builder()
-        .setServerClientId(serverClientId)
-        .setFilterByAuthorizedAccounts(true)
-        .setAutoSelectEnabled(true)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(option)
-        .build()
-    try {
-        val result = CredentialManager.create(activity).getCredential(activity, request)
-        val credential = result.credential
-        if (credential is CustomCredential &&
-            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-        ) {
-            val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
-            exchangeGoogleIdToken(googleCred.idToken)
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: NoCredentialException) {
-        // Expected on first launch; stay on sign-in screen quietly.
-    } catch (e: GetCredentialCancellationException) {
-        Log.d(TAG, "Silent Google sign-in cancelled", e)
-    } catch (e: Exception) {
-        Log.w(TAG, "Silent Google sign-in unavailable", e)
-    }
-}
-
-private suspend fun requestCredentialAndSignIn(
-    activity: Activity,
-    credentialManager: CredentialManager,
-    request: GetCredentialRequest,
-) {
-    val result = credentialManager.getCredential(activity, request)
-    val credential = result.credential
-    if (credential is CustomCredential &&
-        credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-    ) {
-        val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
-        exchangeGoogleIdToken(googleCred.idToken)
-    } else {
-        throw IllegalStateException("Unexpected credential type returned by Google Sign-In.")
-    }
-}
-
-private suspend fun performInteractiveGoogleSignIn(context: Context): SignInErrorInfo? {
-    val activity = context.findActivity()
-        ?: return SignInErrorInfo(
-            title = "Window unavailable",
-            message = "Could not open Google Sign-In from this screen. Please restart the app and try again.",
-            diagnosticDetails = "Activity context was null",
-        )
-    val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
-    if (serverClientId.isNullOrBlank()) {
-        return SignInErrorInfo(
-            title = "Sign-in misconfigured",
-            message = "Google Sign-In configuration is missing (default_web_client_id).",
-            diagnosticDetails = "Missing R.string.default_web_client_id",
-        )
-    }
-
-    val credentialManager = CredentialManager.create(activity)
-    // Primary interactive option: one option per GetCredentialRequest for API 36 responsiveness.
-    val primaryRequest = GetCredentialRequest.Builder()
-        .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId).build())
-        .build()
-
-    return try {
-        requestCredentialAndSignIn(activity, credentialManager, primaryRequest)
-        null
-    } catch (e: GetCredentialCancellationException) {
-        Log.w(TAG, "Google Sign-In cancelled by user", e)
-        null
-    } catch (e: CancellationException) {
-        throw e
-    } catch (primaryErr: GetCredentialException) {
-        Log.w(TAG, "Primary Google Sign-In failed, trying Google ID fallback", primaryErr)
-        val shouldFallback = primaryErr is NoCredentialException ||
-            primaryErr is GetCredentialUnsupportedException ||
-            primaryErr.message.orEmpty().contains("28444", ignoreCase = true) ||
-            primaryErr.message.orEmpty().contains("cannot find a matching credential", ignoreCase = true)
-        if (!shouldFallback) {
-            return buildSignInErrorInfo(context, primaryErr)
-        }
-        // Fallback: single GetGoogleIdOption allowing any Google account on the device.
-        try {
-            val fallbackOption = GetGoogleIdOption.Builder()
-                .setServerClientId(serverClientId)
-                .setFilterByAuthorizedAccounts(false)
-                .setAutoSelectEnabled(false)
-                .build()
-            val fallbackRequest = GetCredentialRequest.Builder()
-                .addCredentialOption(fallbackOption)
-                .build()
-            requestCredentialAndSignIn(activity, credentialManager, fallbackRequest)
-            null
-        } catch (cancelErr: GetCredentialCancellationException) {
-            Log.w(TAG, "Fallback Google Sign-In cancelled by user", cancelErr)
-            null
-        } catch (cancelErr: CancellationException) {
-            throw cancelErr
-        } catch (fallbackErr: Exception) {
-            Log.e(TAG, "Fallback Google Sign-In also failed", fallbackErr)
-            buildSignInErrorInfo(context, primaryErr)
-        }
-    } catch (e: Exception) {
-        Log.e(TAG, "Unexpected sign-in error", e)
-        buildSignInErrorInfo(context, e)
-    }
+suspend fun signOutOfFirebase(context: Context) {
+    AuthService.signOut(context)
 }
 
 @Composable
@@ -295,242 +92,585 @@ fun AuthScreen(
     allowSilentSignIn: Boolean = true,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val c = CasheroTheme.colors
+
+    var authMode by remember { mutableIntStateOf(0) } // 0 = Sign in, 1 = Create account
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
+
     var isLoading by remember { mutableStateOf(false) }
-    var errorInfo by remember { mutableStateOf<SignInErrorInfo?>(null) }
+    var loadingLabel by remember { mutableStateOf("Signing in...") }
+    var errorInfo by remember { mutableStateOf<AuthErrorInfo?>(null) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var copiedFeedback by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var activeLegalDoc by remember { mutableStateOf<LegalDocType?>(null) }
+
+    val isSignUp = authMode == 1
 
     LaunchedEffect(allowSilentSignIn) {
         if (allowSilentSignIn) {
-            attemptSilentGoogleSignIn(context)
+            context.findActivity()?.let { activity ->
+                AuthService.attemptSilentGoogleSignIn(activity)
+            }
         }
     }
 
+    fun submitEmailAuth() {
+        if (isLoading) return
+        focusManager.clearFocus()
+        errorInfo = null
+        statusNotice = null
+        showDiagnostics = false
+        copiedFeedback = false
+        isLoading = true
+        loadingLabel = if (isSignUp) "Creating account..." else "Signing in..."
+        scope.launch {
+            val result = if (isSignUp) {
+                AuthService.signUpWithEmail(
+                    displayName = displayName,
+                    email = email,
+                    password = password,
+                    confirmPassword = confirmPassword,
+                )
+            } else {
+                AuthService.signInWithEmail(email = email, password = password)
+            }
+            if (result == null) {
+                // Clear sensitive password inputs immediately after success.
+                password = ""
+                confirmPassword = ""
+            } else {
+                errorInfo = result
+            }
+            isLoading = false
+        }
+    }
+
+    fun launchGoogleSignIn() {
+        if (isLoading) return
+        focusManager.clearFocus()
+        errorInfo = null
+        statusNotice = null
+        showDiagnostics = false
+        copiedFeedback = false
+        isLoading = true
+        loadingLabel = "Signing in with Google..."
+        scope.launch {
+            errorInfo = AuthService.performInteractiveGoogleSignIn(
+                context = context,
+                activity = context.findActivity(),
+            )
+            isLoading = false
+        }
+    }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = c.accent,
+        unfocusedBorderColor = c.border,
+        focusedLabelColor = c.accent,
+        unfocusedLabelColor = c.textSecondary,
+        cursorColor = c.accent,
+        focusedTextColor = c.textPrimary,
+        unfocusedTextColor = c.textPrimary,
+        focusedContainerColor = c.cardAlt,
+        unfocusedContainerColor = c.cardAlt,
+    )
+
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = CasheroTheme.colors.bg,
+        color = c.bg,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 32.dp),
+                .padding(horizontal = 16.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
-                modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .widthIn(max = 440.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = CasheroTheme.colors.accent.copy(alpha = 0.14f),
-                    modifier = Modifier.size(84.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_cashero_logo_1797949210738),
-                            contentDescription = "Cashero AI logo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(RoundedCornerShape(20.dp)),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    text = "Cashero AI",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = CasheroTheme.colors.textPrimary,
+                CodexArtBanner(
+                    useLogo = true,
+                    height = 136.dp,
                 )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Track budgets, freelancer income, and goals across devices with real-time cloud sync and smart insights.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CasheroTheme.colors.textSecondary,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(28.dp))
 
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = CasheroTheme.colors.card,
-                    border = BorderStroke(1.dp, CasheroTheme.colors.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        AuthFeatureRow(
-                            icon = Icons.Rounded.CloudSync,
-                            title = "Real-Time Cloud Sync",
-                            subtitle = "Private per-account backup for expenses, goals, invoices, and settings.",
-                        )
-                        AuthFeatureRow(
-                            icon = Icons.Rounded.AutoAwesome,
-                            title = "Cashero Intelligence",
-                            subtitle = "Smart spending analysis, weekly check-ins, and proposed budget actions.",
-                        )
-                        AuthFeatureRow(
-                            icon = Icons.Rounded.NotificationsActive,
-                            title = "Smart Budget Alerts",
-                            subtitle = "Instant alerts when categories or monthly limits get close.",
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(28.dp))
-
-                errorInfo?.let { err ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = CasheroTheme.colors.red.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, CasheroTheme.colors.red.copy(alpha = 0.30f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = CasheroTheme.colors.red,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = err.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CasheroTheme.colors.red,
-                                )
-                            }
-                            Text(
-                                text = err.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CasheroTheme.colors.textPrimary,
-                            )
-                            TextButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Cashero Sign-In Error", err.diagnosticDetails))
-                                    copiedFeedback = true
-                                },
-                                modifier = Modifier.testTag("copy_auth_error_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (copiedFeedback) "Details copied" else "Copy error details")
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
-                }
-
-                Button(
-                    onClick = {
-                        if (isLoading) return@Button
-                        isLoading = true
-                        errorInfo = null
-                        copiedFeedback = false
-                        scope.launch {
-                            errorInfo = performInteractiveGoogleSignIn(context)
-                            isLoading = false
-                        }
-                    },
-                    enabled = !isLoading,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CasheroTheme.colors.accent,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("google_sign_in_button"),
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("Signing in...", fontWeight = FontWeight.SemiBold)
-                    } else {
-                        Text(
-                            "Continue with Google",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onContinueAsGuest,
-                    enabled = !isLoading,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, CasheroTheme.colors.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("continue_guest_button"),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "Continue without signing in",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CasheroTheme.colors.textPrimary,
+                        text = if (isSignUp) "Create your account" else "Welcome to Cashero",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textPrimary,
+                    )
+                    Text(
+                        text = if (isSignUp) {
+                            "Sign up with email or Google to keep your budgets and records ready everywhere."
+                        } else {
+                            "Sign in with email or Google to track spending, limits, and income in one calm workspace."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.textSecondary,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "Guest mode saves data privately on this device. Sign in with Google anytime for cloud sync and feedback.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CasheroTheme.colors.textMuted,
-                    textAlign = TextAlign.Center,
+
+                CodexSegmentedControl(
+                    options = listOf("Sign in", "Create account"),
+                    selectedIndex = authMode,
+                    onSelect = { idx ->
+                        if (authMode != idx && !isLoading) {
+                            authMode = idx
+                            errorInfo = null
+                            statusNotice = null
+                            showDiagnostics = false
+                            confirmPassword = ""
+                        }
+                    },
+                    testTagPrefix = "auth_mode",
                 )
+
+                CodexGroupedCard(
+                    contentPadding = PaddingValues(16.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (isSignUp) {
+                            OutlinedTextField(
+                                value = displayName,
+                                onValueChange = { displayName = it.take(80) },
+                                label = { Text("Name (optional)") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Person, contentDescription = null)
+                                },
+                                singleLine = true,
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_name_input"),
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it.take(254) },
+                            label = { Text("Email address") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Email, contentDescription = null)
+                            },
+                            singleLine = true,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_email_input"),
+                        )
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it.take(128) },
+                            label = { Text("Password") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Lock, contentDescription = null)
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    modifier = Modifier.testTag("auth_password_visibility_btn"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) {
+                                            Icons.Rounded.VisibilityOff
+                                        } else {
+                                            Icons.Rounded.Visibility
+                                        },
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    )
+                                }
+                            },
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            singleLine = true,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = if (isSignUp) ImeAction.Next else ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                                onDone = { submitEmailAuth() },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_password_input"),
+                        )
+
+                        if (isSignUp) {
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it.take(128) },
+                                label = { Text("Confirm password") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Lock, contentDescription = null)
+                                },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { confirmPasswordVisible = !confirmPasswordVisible },
+                                        modifier = Modifier.testTag("auth_confirm_visibility_btn"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (confirmPasswordVisible) {
+                                                Icons.Rounded.VisibilityOff
+                                            } else {
+                                                Icons.Rounded.Visibility
+                                            },
+                                            contentDescription = if (confirmPasswordVisible) "Hide confirm password" else "Show confirm password",
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (confirmPasswordVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                singleLine = true,
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { submitEmailAuth() },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_confirm_password_input"),
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(
+                                    enabled = !isLoading,
+                                    onClick = { showResetDialog = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auth_forgot_password_btn"),
+                                ) {
+                                    Text(
+                                        text = "Forgot password?",
+                                        color = c.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!statusNotice.isNullOrBlank()) {
+                            CodexHintBox(text = statusNotice.orEmpty())
+                        }
+
+                        errorInfo?.let { err ->
+                            CodexHintBox(
+                                text = "${err.title}: ${err.message}",
+                                isWarning = true,
+                                icon = Icons.Rounded.ErrorOutline,
+                            )
+                            if (err.showSupportDetails) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(
+                                        onClick = { showDiagnostics = !showDiagnostics },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            if (showDiagnostics) "Hide details" else "Support details",
+                                            color = c.accent,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(
+                                                ClipData.newPlainText("Cashero Sign-In Error", err.diagnosticDetails)
+                                            )
+                                            copiedFeedback = true
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("copy_auth_error_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (copiedFeedback) "Copied" else "Copy")
+                                    }
+                                }
+                                if (showDiagnostics) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = c.cardAlt,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = err.diagnosticDetails,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.textSecondary,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        CodexPrimaryButton(
+                            text = when {
+                                isLoading -> loadingLabel
+                                isSignUp -> "Create account"
+                                else -> "Sign in with email"
+                            },
+                            enabled = !isLoading,
+                            onClick = { submitEmailAuth() },
+                            modifier = Modifier.testTag("auth_email_submit_btn"),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = c.border)
+                    Text(
+                        text = "or",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.textSecondary,
+                    )
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = c.border)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CodexSoftButton(
+                        text = "Continue with Google",
+                        icon = Icons.Rounded.AccountCircle,
+                        enabled = !isLoading,
+                        onClick = { launchGoogleSignIn() },
+                        modifier = Modifier.testTag("google_sign_in_button"),
+                    )
+                    TextButton(
+                        enabled = !isLoading,
+                        onClick = onContinueAsGuest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("continue_guest_button"),
+                    ) {
+                        Text(
+                            text = "Continue as guest on this device",
+                            color = c.textSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { activeLegalDoc = LegalDocType.TERMS },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_terms_link_btn"),
+                    ) {
+                        Text(
+                            text = "Terms of Service",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.accent,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Text(
+                        text = "and",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                    TextButton(
+                        onClick = { activeLegalDoc = LegalDocType.PRIVACY },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_privacy_link_btn"),
+                    ) {
+                        Text(
+                            text = "Privacy Policy",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.accent,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (showResetDialog) {
+        PasswordResetDialog(
+            initialEmail = email,
+            onDismiss = { showResetDialog = false },
+            onSent = { sentMessage ->
+                showResetDialog = false
+                errorInfo = null
+                statusNotice = sentMessage
+            },
+        )
+    }
+
+    activeLegalDoc?.let { doc ->
+        LegalDocumentDialog(
+            docType = doc,
+            onDismiss = { activeLegalDoc = null },
+        )
     }
 }
 
 @Composable
-private fun AuthFeatureRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
+private fun PasswordResetDialog(
+    initialEmail: String,
+    onDismiss: () -> Unit,
+    onSent: (String) -> Unit,
 ) {
-    Row(verticalAlignment = Alignment.Top) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = CasheroTheme.colors.accent.copy(alpha = 0.12f),
-            modifier = Modifier.size(36.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = CasheroTheme.colors.accent,
-                    modifier = Modifier.size(20.dp),
+    val c = CasheroTheme.colors
+    val scope = rememberCoroutineScope()
+    var resetEmail by remember { mutableStateOf(initialEmail) }
+    var sending by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!sending) onDismiss() },
+        containerColor = c.card,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Text(
+                text = "Reset password",
+                fontWeight = FontWeight.Bold,
+                color = c.textPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enter your email address and we will send a password reset link if an account exists.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                )
+                OutlinedTextField(
+                    value = resetEmail,
+                    onValueChange = {
+                        resetEmail = it.take(254)
+                        localError = null
+                    },
+                    label = { Text("Email address") },
+                    singleLine = true,
+                    enabled = !sending,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Done,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reset_password_email_input"),
+                )
+                localError?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.red,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !sending,
+                onClick = {
+                    sending = true
+                    localError = null
+                    scope.launch {
+                        val err = AuthService.sendPasswordReset(resetEmail)
+                        sending = false
+                        if (err == null) {
+                            onSent("If an account exists for that email, a reset link has been sent.")
+                        } else {
+                            localError = err.message
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("reset_password_send_btn"),
+            ) {
+                Text(
+                    text = if (sending) "Sending..." else "Send link",
+                    color = c.accent,
+                    fontWeight = FontWeight.Bold,
                 )
             }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = CasheroTheme.colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = CasheroTheme.colors.textSecondary)
-        }
-    }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !sending,
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = "Cancel",
+                    color = c.textSecondary,
+                )
+            }
+        },
+    )
 }
