@@ -1,9 +1,13 @@
 package org.cashero.ai.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,24 +15,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.PrivacyTip
-import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,12 +47,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.cashero.ai.domain.LegalDocuments
+import org.cashero.ai.domain.LegalSection
 import org.cashero.ai.ui.components.CodexArtBanner
-import org.cashero.ai.ui.components.CodexBadgeTone
 import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
-import org.cashero.ai.ui.components.CodexLineRow
+import org.cashero.ai.ui.components.CodexPillChip
 import org.cashero.ai.ui.components.CodexPrimaryButton
+import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
 import org.cashero.ai.ui.theme.CasheroTheme
 
@@ -53,56 +62,103 @@ enum class LegalDocType {
     PRIVACY,
 }
 
+/**
+ * Full-height Codex legal document reader with jump pills and expandable accordion sections.
+ * Matches Codex privacy and terms screens instead of using a constrained modal dialog.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LegalDocumentDialog(
+fun LegalReaderScreen(
     docType: LegalDocType,
-    onDismiss: () -> Unit,
+    returnLabel: String = "Back",
+    onBack: () -> Unit,
 ) {
     val c = CasheroTheme.colors
     val isPrivacy = docType == LegalDocType.PRIVACY
     val title = if (isPrivacy) "Privacy policy" else "Terms of service"
-    val body = if (isPrivacy) {
-        LegalDocuments.PRIVACY_POLICY_TEXT
-    } else {
-        LegalDocuments.TERMS_OF_SERVICE_TEXT
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = c.card,
-        shape = RoundedCornerShape(22.dp),
-        title = {
-            Text(
-                text = title,
-                fontWeight = FontWeight.Bold,
-                color = c.textPrimary,
-            )
-        },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = body.trim(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.textSecondary,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("legal_dialog_close_btn"),
+    val sections = if (isPrivacy) LegalDocuments.PRIVACY_SECTIONS else LegalDocuments.TERMS_SECTIONS
+    var expandedId by remember(docType) { mutableStateOf(sections.firstOrNull()?.id) }
+
+    BackHandler(onBack = onBack)
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = c.bg,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .widthIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("legal_reader_back_btn"),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = c.card,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = c.textPrimary,
+                            )
+                        }
+                    }
+                }
                 Text(
-                    text = "Close",
-                    color = c.accent,
-                    fontWeight = FontWeight.Bold,
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = c.textPrimary,
+                    modifier = Modifier.weight(1f),
                 )
             }
-        },
-    )
+
+            CodexHintBox(
+                text = "Effective ${LegalDocuments.EFFECTIVE_DATE}. Tap a topic below to read or jump directly to a section.",
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                sections.forEach { section ->
+                    CodexPillChip(
+                        text = section.shortLabel,
+                        selected = expandedId == section.id,
+                        onClick = { expandedId = section.id },
+                    )
+                }
+            }
+
+            LegalAccordionCard(
+                sections = sections,
+                expandedId = expandedId,
+                onToggle = { id -> expandedId = if (expandedId == id) null else id },
+            )
+
+            CodexSoftButton(
+                text = returnLabel,
+                onClick = onBack,
+                modifier = Modifier.testTag("legal_reader_return_btn"),
+            )
+            Spacer(Modifier.heightIn(min = 12.dp))
+        }
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TermsAcceptanceScreen(
     accountLabel: String?,
@@ -110,9 +166,11 @@ fun TermsAcceptanceScreen(
     onDecline: () -> Unit,
 ) {
     val c = CasheroTheme.colors
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Terms, 1 = Privacy
+    val sections = if (activeTab == 0) LegalDocuments.TERMS_SECTIONS else LegalDocuments.PRIVACY_SECTIONS
+    var expandedId by remember(activeTab) { mutableStateOf(sections.firstOrNull()?.id) }
     var agreedTerms by remember { mutableStateOf(false) }
     var agreedPrivacy by remember { mutableStateOf(false) }
-    var activeDoc by remember { mutableStateOf<LegalDocType?>(null) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -121,31 +179,31 @@ fun TermsAcceptanceScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 28.dp),
-            contentAlignment = Alignment.Center,
+                .safeDrawingPadding(),
+            contentAlignment = Alignment.TopCenter,
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
             ) {
                 CodexArtBanner(
                     useLogo = true,
-                    height = 148.dp,
+                    height = 132.dp,
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Before you begin",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = "Terms & privacy",
+                        style = MaterialTheme.typography.headlineLarge,
                         color = c.textPrimary,
                     )
                     Text(
-                        text = "Review and accept Cashero's Terms of Service and Privacy Policy to enter your workspace.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Review both policies below and confirm your agreement before opening Cashero.",
+                        style = MaterialTheme.typography.bodyLarge,
                         color = c.textSecondary,
                     )
                 }
@@ -153,47 +211,48 @@ fun TermsAcceptanceScreen(
                 if (!accountLabel.isNullOrBlank()) {
                     CodexHintBox(
                         text = "Continuing as $accountLabel. Effective ${LegalDocuments.EFFECTIVE_DATE}.",
-                        icon = Icons.Rounded.VerifiedUser,
                     )
                 }
 
-                CodexGroupedCard(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                CodexSegmentedControl(
+                    options = listOf("Terms of service", "Privacy policy"),
+                    selectedIndex = activeTab,
+                    onSelect = { activeTab = it },
+                    testTagPrefix = "legal_tab",
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    CodexLineRow(
-                        icon = Icons.Rounded.Description,
-                        title = "Terms of service",
-                        subtitle = "App usage rules, backups, and informational disclaimer",
-                        badgeTone = CodexBadgeTone.MINT,
-                        showChevron = true,
-                        showDividerBelow = true,
-                        onClick = { activeDoc = LegalDocType.TERMS },
-                        modifier = Modifier.testTag("open_terms_doc_row"),
-                    )
-                    CodexLineRow(
-                        icon = Icons.Rounded.PrivacyTip,
-                        title = "Privacy policy",
-                        subtitle = "Local-first storage, sign-in data, and your controls",
-                        badgeTone = CodexBadgeTone.PEACH,
-                        showChevron = true,
-                        showDividerBelow = false,
-                        onClick = { activeDoc = LegalDocType.PRIVACY },
-                        modifier = Modifier.testTag("open_privacy_doc_row"),
-                    )
+                    sections.forEach { section ->
+                        CodexPillChip(
+                            text = section.shortLabel,
+                            selected = expandedId == section.id,
+                            onClick = { expandedId = section.id },
+                        )
+                    }
                 }
 
+                LegalAccordionCard(
+                    sections = sections,
+                    expandedId = expandedId,
+                    onToggle = { id -> expandedId = if (expandedId == id) null else id },
+                )
+
                 CodexGroupedCard(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     ConsentCheckRow(
                         checked = agreedTerms,
-                        label = "I have read and agree to the Terms of Service.",
+                        label = "I agree to the Terms of Service.",
                         onToggle = { agreedTerms = !agreedTerms },
                         testTag = "accept_terms_checkbox",
                     )
+                    HorizontalDivider(color = c.border, thickness = 1.dp)
                     ConsentCheckRow(
                         checked = agreedPrivacy,
-                        label = "I have read and agree to the Privacy Policy.",
+                        label = "I agree to the Privacy Policy.",
                         onToggle = { agreedPrivacy = !agreedPrivacy },
                         testTag = "accept_privacy_checkbox",
                     )
@@ -214,21 +273,67 @@ fun TermsAcceptanceScreen(
                 }
 
                 Text(
-                    text = "You can revisit both documents anytime under Help in the app.",
+                    text = "You can revisit both policies anytime from Help & support.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.textSecondary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 )
             }
         }
     }
+}
 
-    activeDoc?.let { doc ->
-        LegalDocumentDialog(
-            docType = doc,
-            onDismiss = { activeDoc = null },
-        )
+@Composable
+private fun LegalAccordionCard(
+    sections: List<LegalSection>,
+    expandedId: String?,
+    onToggle: (String) -> Unit,
+) {
+    val c = CasheroTheme.colors
+    CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+        sections.forEachIndexed { index, section ->
+            val expanded = expandedId == section.id
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle(section.id) }
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 12.dp)
+                    .testTag("legal_section_${section.id}"),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = section.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                AnimatedVisibility(visible = expanded) {
+                    Text(
+                        text = section.body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+            if (index < sections.lastIndex) {
+                HorizontalDivider(color = c.border, thickness = 1.dp)
+            }
+        }
     }
 }
 
@@ -262,6 +367,7 @@ private fun ConsentCheckRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
             color = c.textPrimary,
             modifier = Modifier.weight(1f),
         )

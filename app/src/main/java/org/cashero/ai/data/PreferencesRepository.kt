@@ -89,7 +89,7 @@ class PreferencesRepository(private val context: Context) {
             ?.let { raw -> runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrNull() }
             ?: emptyMap()
         UserSettings(
-            theme = prefs[Keys.THEME] ?: "dark",
+            theme = prefs[Keys.THEME] ?: "light",
             highContrast = prefs[Keys.HIGH_CONTRAST] ?: false,
             textScale = prefs[Keys.TEXT_SCALE] ?: 1.0f,
             currency = prefs[Keys.CURRENCY] ?: "USD",

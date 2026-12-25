@@ -345,31 +345,5 @@ fun HelpScreen(
             },
         )
     }
-
-    if (activeLegalDoc != null) {
-        val isPrivacy = activeLegalDoc == "privacy"
-        val title = if (isPrivacy) "Privacy policy" else "Terms of service"
-        val body = if (isPrivacy) {
-            org.cashero.ai.domain.LegalDocuments.PRIVACY_POLICY_TEXT
-        } else {
-            org.cashero.ai.domain.LegalDocuments.TERMS_OF_SERVICE_TEXT
-        }
-        AlertDialog(
-            onDismissRequest = { activeLegalDoc = null },
-            containerColor = c.card,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text(title, fontWeight = FontWeight.Bold, color = c.textPrimary) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(body.trim(), style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { activeLegalDoc = null }) {
-                    Text("Close", color = c.accent, fontWeight = FontWeight.Bold)
-                }
-            },
-        )
-    }
 }
 

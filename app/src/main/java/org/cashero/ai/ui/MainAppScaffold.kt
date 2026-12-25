@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -108,6 +109,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.cashero.ai.data.AppUpdateManager
@@ -156,7 +158,7 @@ private val NAV_TABS = listOf(
     NavTab("Home", Icons.Rounded.Home, "nav_home"),
     NavTab("History", Icons.Rounded.History, "nav_history"),
     NavTab("Insights", Icons.Rounded.Insights, "nav_insights"),
-    NavTab("Intel", Icons.Rounded.AutoAwesome, "nav_intel"),
+    NavTab("Ask Intel", Icons.Rounded.AutoAwesome, "nav_intel"),
     NavTab("More", Icons.Rounded.GridView, "nav_more"),
 )
 
@@ -379,7 +381,7 @@ fun MainAppScaffold(
     }
 
     val topTitle = activeSubDest?.takeUnless { it == SubDestination.ADMIN_PANEL && !state.isAdmin }?.title ?: when (selectedTab) {
-        0 -> "Home"
+        0 -> "Dashboard"
         1 -> "History"
         2 -> "Insights"
         3 -> "Ask Intel"
@@ -459,24 +461,83 @@ fun MainAppScaffold(
                                 }
                             },
                             actions = {
-                                IconButton(
-                                    onClick = { viewModel.toggleTheme() },
-                                ) {
-                                    Icon(
-                                        if (state.settings.theme == "dark") Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                        contentDescription = "Toggle theme",
-                                        tint = CasheroTheme.colors.textPrimary,
-                                        modifier = Modifier.size(21.dp),
-                                    )
-                                }
-                                IconButton(onClick = { showNotifs = true }) {
+                                val isDashboard = activeSubDest == null && selectedTab == 0
+                                if (isDashboard) {
                                     val count = state.workspace.notifications.size
-                                    BadgedBox(badge = {
-                                        if (count > 0) Badge { Text(count.toString()) }
-                                    }) {
+                                    IconButton(
+                                        onClick = { showNotifs = true },
+                                        modifier = Modifier.testTag("header_notifications_btn"),
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = CasheroTheme.colors.cardHigh,
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                BadgedBox(badge = {
+                                                    if (count > 0) Badge { Text(count.toString()) }
+                                                }) {
+                                                    Icon(
+                                                        Icons.Rounded.Notifications,
+                                                        contentDescription = "Notifications",
+                                                        tint = CasheroTheme.colors.accent,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val initials = remember(state.userDisplayName, state.isGuest) {
+                                        if (state.isGuest) "" else {
+                                            state.userDisplayName
+                                                .trim()
+                                                .split(Regex("\\s+"))
+                                                .filter { it.isNotBlank() }
+                                                .take(2)
+                                                .joinToString("") { it.first().uppercase() }
+                                                .take(2)
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { activeSubDest = SubDestination.SETTINGS },
+                                        modifier = Modifier.testTag("header_profile_btn"),
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = CasheroTheme.colors.cardHigh,
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (initials.isNotEmpty()) {
+                                                    Text(
+                                                        text = initials,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = CasheroTheme.colors.accent,
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        Icons.Rounded.Person,
+                                                        contentDescription = "Profile and settings",
+                                                        tint = CasheroTheme.colors.accent,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = { viewModel.toggleHideBalances() },
+                                        modifier = Modifier.testTag("header_privacy_toggle"),
+                                    ) {
                                         Icon(
-                                            Icons.Rounded.Notifications,
-                                            contentDescription = "Notifications",
+                                            imageVector = if (state.settings.hideBalances) {
+                                                Icons.Rounded.VisibilityOff
+                                            } else {
+                                                Icons.Rounded.Visibility
+                                            },
+                                            contentDescription = if (state.settings.hideBalances) "Show amounts" else "Hide amounts",
                                             tint = CasheroTheme.colors.textPrimary,
                                             modifier = Modifier.size(21.dp),
                                         )
@@ -1509,7 +1570,9 @@ private fun SlidingPillBottomBar(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.sp,
+                            ),
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = contentColor,
                             maxLines = 1,

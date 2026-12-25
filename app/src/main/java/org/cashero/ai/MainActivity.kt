@@ -76,7 +76,7 @@ class MainActivity : FragmentActivity() {
             }
 
             CasheroTheme(
-                darkTheme = (loadedSettings?.theme ?: "dark") == "dark",
+                darkTheme = (loadedSettings?.theme ?: "light") == "dark",
                 highContrast = loadedSettings?.highContrast ?: false,
                 textScale = loadedSettings?.textScale ?: 1.0f,
             ) {

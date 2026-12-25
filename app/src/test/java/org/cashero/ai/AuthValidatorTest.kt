@@ -87,9 +87,19 @@ class AuthValidatorTest {
     @Test
     fun legalDocuments_arePresentAndNoEmDashes() {
         assertTrue(LegalDocuments.CURRENT_TERMS_VERSION.isNotBlank())
+        assertTrue(LegalDocuments.PRIVACY_SECTIONS.size >= 5)
+        assertTrue(LegalDocuments.TERMS_SECTIONS.size >= 5)
         assertTrue(LegalDocuments.PRIVACY_POLICY_TEXT.contains("Account Sign-In"))
         assertTrue(LegalDocuments.TERMS_OF_SERVICE_TEXT.contains("Acceptance of Terms"))
         assertFalse(LegalDocuments.PRIVACY_POLICY_TEXT.contains('\u2014'))
         assertFalse(LegalDocuments.TERMS_OF_SERVICE_TEXT.contains('\u2014'))
+        assertEquals(
+            LegalDocuments.PRIVACY_SECTIONS.size,
+            LegalDocuments.PRIVACY_SECTIONS.map { it.id }.distinct().size,
+        )
+        assertEquals(
+            LegalDocuments.TERMS_SECTIONS.size,
+            LegalDocuments.TERMS_SECTIONS.map { it.id }.distinct().size,
+        )
     }
 }

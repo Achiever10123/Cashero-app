@@ -5,6 +5,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,28 +16,31 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,8 +75,10 @@ import kotlinx.coroutines.launch
 import org.cashero.ai.data.AuthErrorInfo
 import org.cashero.ai.data.AuthService
 import org.cashero.ai.ui.components.CodexArtBanner
+import org.cashero.ai.ui.components.CodexBadgeTone
 import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexLineRow
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
@@ -86,34 +94,29 @@ suspend fun signOutOfFirebase(context: Context) {
     AuthService.signOut(context)
 }
 
+private enum class AuthStep {
+    WELCOME,
+    EMAIL_FORM,
+    ERROR,
+}
+
 @Composable
 fun AuthScreen(
     onContinueAsGuest: () -> Unit = {},
     allowSilentSignIn: Boolean = true,
 ) {
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val c = CasheroTheme.colors
 
+    var step by remember { mutableStateOf(AuthStep.WELCOME) }
     var authMode by remember { mutableIntStateOf(0) } // 0 = Sign in, 1 = Create account
-    var displayName by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var confirmPasswordVisible by remember { mutableStateOf(false) }
-
     var isLoading by remember { mutableStateOf(false) }
-    var loadingLabel by remember { mutableStateOf("Signing in...") }
     var errorInfo by remember { mutableStateOf<AuthErrorInfo?>(null) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
-    var showDiagnostics by remember { mutableStateOf(false) }
-    var copiedFeedback by remember { mutableStateOf(false) }
-    var showResetDialog by remember { mutableStateOf(false) }
     var activeLegalDoc by remember { mutableStateOf<LegalDocType?>(null) }
-
-    val isSignUp = authMode == 1
+    var showResetDialog by remember { mutableStateOf(false) }
+    var emailForReset by remember { mutableStateOf("") }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(allowSilentSignIn) {
         if (allowSilentSignIn) {
@@ -123,141 +126,395 @@ fun AuthScreen(
         }
     }
 
-    fun submitEmailAuth() {
+    fun launchGoogleSignIn() {
         if (isLoading) return
-        focusManager.clearFocus()
         errorInfo = null
         statusNotice = null
-        showDiagnostics = false
-        copiedFeedback = false
         isLoading = true
-        loadingLabel = if (isSignUp) "Creating account..." else "Signing in..."
         scope.launch {
-            val result = if (isSignUp) {
-                AuthService.signUpWithEmail(
-                    displayName = displayName,
-                    email = email,
-                    password = password,
-                    confirmPassword = confirmPassword,
-                )
-            } else {
-                AuthService.signInWithEmail(email = email, password = password)
-            }
-            if (result == null) {
-                // Clear sensitive password inputs immediately after success.
-                password = ""
-                confirmPassword = ""
-            } else {
-                errorInfo = result
+            val err = AuthService.performInteractiveGoogleSignIn(
+                context = context,
+                activity = context.findActivity(),
+            )
+            if (err != null) {
+                errorInfo = err
+                step = AuthStep.ERROR
             }
             isLoading = false
         }
     }
 
-    fun launchGoogleSignIn() {
-        if (isLoading) return
-        focusManager.clearFocus()
-        errorInfo = null
-        statusNotice = null
-        showDiagnostics = false
-        copiedFeedback = false
-        isLoading = true
-        loadingLabel = "Signing in with Google..."
-        scope.launch {
-            errorInfo = AuthService.performInteractiveGoogleSignIn(
-                context = context,
-                activity = context.findActivity(),
+    activeLegalDoc?.let { doc ->
+        LegalReaderScreen(
+            docType = doc,
+            returnLabel = "Back to welcome",
+            onBack = { activeLegalDoc = null },
+        )
+        return
+    }
+
+    when (step) {
+        AuthStep.WELCOME -> {
+            Surface(modifier = Modifier.fillMaxSize(), color = c.bg) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 420.dp)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(13.dp),
+                    ) {
+                        CodexArtBanner(
+                            useLogo = true,
+                            height = 154.dp,
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Welcome to Cashero",
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = c.textPrimary,
+                            )
+                            Text(
+                                text = "Track everyday spending, plan ahead and keep client work in one place.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = c.textSecondary,
+                            )
+                        }
+
+                        CodexGroupedCard(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            CodexLineRow(
+                                icon = Icons.Rounded.Lock,
+                                title = "On this phone",
+                                subtitle = "Guest data stays on this device.",
+                                badgeTone = CodexBadgeTone.MINT,
+                                showDividerBelow = true,
+                            )
+                            CodexLineRow(
+                                icon = Icons.Rounded.Person,
+                                title = "With an account",
+                                subtitle = "Sync across devices and send feedback with Google or email.",
+                                badgeTone = CodexBadgeTone.PEACH,
+                                showDividerBelow = false,
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CodexPrimaryButton(
+                                text = "Continue as guest",
+                                enabled = !isLoading,
+                                onClick = onContinueAsGuest,
+                                modifier = Modifier.testTag("continue_guest_button"),
+                            )
+                            CodexSoftButton(
+                                text = if (isLoading) "Connecting to Google..." else "Continue with Google",
+                                enabled = !isLoading,
+                                onClick = { launchGoogleSignIn() },
+                                modifier = Modifier.testTag("google_sign_in_button"),
+                            )
+                            TextButton(
+                                enabled = !isLoading,
+                                onClick = {
+                                    errorInfo = null
+                                    statusNotice = null
+                                    step = AuthStep.EMAIL_FORM
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_email_auth_btn"),
+                            ) {
+                                Text(
+                                    text = "Sign in or create account with email",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = c.accent,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { activeLegalDoc = LegalDocType.TERMS },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("auth_terms_link_btn"),
+                            ) {
+                                Text(
+                                    text = "Terms of service",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.textSecondary,
+                                )
+                            }
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.textSecondary,
+                            )
+                            TextButton(
+                                onClick = { activeLegalDoc = LegalDocType.PRIVACY },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("auth_privacy_link_btn"),
+                            ) {
+                                Text(
+                                    text = "Privacy policy",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AuthStep.EMAIL_FORM -> {
+            BackHandler {
+                if (!isLoading) {
+                    errorInfo = null
+                    step = AuthStep.WELCOME
+                }
+            }
+            EmailAuthView(
+                authMode = authMode,
+                isLoading = isLoading,
+                errorInfo = errorInfo,
+                statusNotice = statusNotice,
+                onModeChange = { idx ->
+                    if (!isLoading) {
+                        authMode = idx
+                        errorInfo = null
+                        statusNotice = null
+                    }
+                },
+                onBack = {
+                    if (!isLoading) {
+                        errorInfo = null
+                        step = AuthStep.WELCOME
+                    }
+                },
+                onSubmit = { name, email, password, confirmPassword ->
+                    if (isLoading) return@EmailAuthView
+                    errorInfo = null
+                    statusNotice = null
+                    isLoading = true
+                    scope.launch {
+                        val err = if (authMode == 1) {
+                            AuthService.signUpWithEmail(name, email, password, confirmPassword)
+                        } else {
+                            AuthService.signInWithEmail(email, password)
+                        }
+                        if (err != null) {
+                            errorInfo = err
+                        }
+                        isLoading = false
+                    }
+                },
+                onForgotPassword = { currentEmail ->
+                    emailForReset = currentEmail
+                    showResetDialog = true
+                },
+                onContinueWithGoogle = { launchGoogleSignIn() },
+                onOpenLegal = { activeLegalDoc = it },
             )
-            isLoading = false
+        }
+
+        AuthStep.ERROR -> {
+            BackHandler {
+                errorInfo = null
+                step = AuthStep.WELCOME
+            }
+            val err = errorInfo ?: AuthErrorInfo(
+                title = "Couldn't connect to Google",
+                message = "Your local entries are still here. Check your connection or continue on this phone.",
+                diagnosticDetails = "Unknown error",
+                showSupportDetails = true,
+            )
+            SignInErrorView(
+                error = err,
+                isLoading = isLoading,
+                onRetry = {
+                    errorInfo = null
+                    step = AuthStep.WELCOME
+                    launchGoogleSignIn()
+                },
+                onContinueAsGuest = onContinueAsGuest,
+                onUseEmail = {
+                    errorInfo = null
+                    step = AuthStep.EMAIL_FORM
+                },
+            )
         }
     }
+
+    if (showResetDialog) {
+        PasswordResetDialog(
+            initialEmail = emailForReset,
+            onDismiss = { showResetDialog = false },
+            onSent = { msg ->
+                showResetDialog = false
+                errorInfo = null
+                statusNotice = msg
+            },
+        )
+    }
+}
+
+@Composable
+private fun EmailAuthView(
+    authMode: Int,
+    isLoading: Boolean,
+    errorInfo: AuthErrorInfo?,
+    statusNotice: String?,
+    onModeChange: (Int) -> Unit,
+    onBack: () -> Unit,
+    onSubmit: (name: String, email: String, password: String, confirm: String) -> Unit,
+    onForgotPassword: (String) -> Unit,
+    onContinueWithGoogle: () -> Unit,
+    onOpenLegal: (LegalDocType) -> Unit,
+) {
+    val c = CasheroTheme.colors
+    val focusManager = LocalFocusManager.current
+    val isSignUp = authMode == 1
+
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmVisible by remember { mutableStateOf(false) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = c.accent,
         unfocusedBorderColor = c.border,
-        focusedLabelColor = c.accent,
-        unfocusedLabelColor = c.textSecondary,
         cursorColor = c.accent,
         focusedTextColor = c.textPrimary,
         unfocusedTextColor = c.textPrimary,
-        focusedContainerColor = c.cardAlt,
-        unfocusedContainerColor = c.cardAlt,
+        focusedContainerColor = c.card,
+        unfocusedContainerColor = c.card,
     )
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = c.bg,
-    ) {
+    fun triggerSubmit() {
+        focusManager.clearFocus()
+        onSubmit(displayName, email, password, confirmPassword)
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = c.bg) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 24.dp),
-            contentAlignment = Alignment.Center,
+                .safeDrawingPadding()
+                .imePadding(),
+            contentAlignment = Alignment.TopCenter,
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
             ) {
-                CodexArtBanner(
-                    useLogo = true,
-                    height = 136.dp,
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("email_auth_back_btn"),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = c.card,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = c.textPrimary,
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = if (isSignUp) "Create your account" else "Welcome to Cashero",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = if (isSignUp) "Create account" else "Sign in",
+                        style = MaterialTheme.typography.headlineSmall,
                         color = c.textPrimary,
-                    )
-                    Text(
-                        text = if (isSignUp) {
-                            "Sign up with email or Google to keep your budgets and records ready everywhere."
-                        } else {
-                            "Sign in with email or Google to track spending, limits, and income in one calm workspace."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.textSecondary,
+                        modifier = Modifier.weight(1f),
                     )
                 }
+
+                Text(
+                    text = if (isSignUp) {
+                        "Use your email to create a private Cashero account."
+                    } else {
+                        "Enter your email and password to open your synced workspace."
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = c.textSecondary,
+                )
 
                 CodexSegmentedControl(
                     options = listOf("Sign in", "Create account"),
                     selectedIndex = authMode,
                     onSelect = { idx ->
-                        if (authMode != idx && !isLoading) {
-                            authMode = idx
-                            errorInfo = null
-                            statusNotice = null
-                            showDiagnostics = false
-                            confirmPassword = ""
-                        }
+                        confirmPassword = ""
+                        onModeChange(idx)
                     },
                     testTagPrefix = "auth_mode",
                 )
 
-                CodexGroupedCard(
-                    contentPadding = PaddingValues(16.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CodexGroupedCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                         if (isSignUp) {
+                            CodexLabeledField(label = "Name (optional)") {
+                                OutlinedTextField(
+                                    value = displayName,
+                                    onValueChange = { displayName = it.take(80) },
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    shape = RoundedCornerShape(13.dp),
+                                    colors = fieldColors,
+                                    placeholder = { Text("Your name", color = c.textMuted) },
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Words,
+                                        imeAction = ImeAction.Next,
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_name_input"),
+                                )
+                            }
+                        }
+
+                        CodexLabeledField(label = "Email address") {
                             OutlinedTextField(
-                                value = displayName,
-                                onValueChange = { displayName = it.take(80) },
-                                label = { Text("Name (optional)") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Person, contentDescription = null)
-                                },
+                                value = email,
+                                onValueChange = { email = it.take(254) },
                                 singleLine = true,
                                 enabled = !isLoading,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(13.dp),
                                 colors = fieldColors,
+                                placeholder = { Text("you@example.com", color = c.textMuted) },
                                 keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Words,
+                                    keyboardType = KeyboardType.Email,
                                     imeAction = ImeAction.Next,
                                 ),
                                 keyboardActions = KeyboardActions(
@@ -265,120 +522,102 @@ fun AuthScreen(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("auth_name_input"),
+                                    .testTag("auth_email_input"),
                             )
                         }
 
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { email = it.take(254) },
-                            label = { Text("Email address") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Email, contentDescription = null)
-                            },
-                            singleLine = true,
-                            enabled = !isLoading,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Email,
-                                imeAction = ImeAction.Next,
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("auth_email_input"),
-                        )
-
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it.take(128) },
-                            label = { Text("Password") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Lock, contentDescription = null)
-                            },
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { passwordVisible = !passwordVisible },
-                                    modifier = Modifier.testTag("auth_password_visibility_btn"),
-                                ) {
-                                    Icon(
-                                        imageVector = if (passwordVisible) {
-                                            Icons.Rounded.VisibilityOff
-                                        } else {
-                                            Icons.Rounded.Visibility
-                                        },
-                                        contentDescription = if (passwordVisible) "Hide password" else "Show password",
-                                    )
-                                }
-                            },
-                            visualTransformation = if (passwordVisible) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            singleLine = true,
-                            enabled = !isLoading,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                imeAction = if (isSignUp) ImeAction.Next else ImeAction.Done,
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                                onDone = { submitEmailAuth() },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("auth_password_input"),
-                        )
-
-                        if (isSignUp) {
+                        CodexLabeledField(label = "Password") {
                             OutlinedTextField(
-                                value = confirmPassword,
-                                onValueChange = { confirmPassword = it.take(128) },
-                                label = { Text("Confirm password") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Lock, contentDescription = null)
+                                value = password,
+                                onValueChange = { password = it.take(128) },
+                                singleLine = true,
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(13.dp),
+                                colors = fieldColors,
+                                placeholder = {
+                                    Text(
+                                        if (isSignUp) "At least 8 characters" else "Enter password",
+                                        color = c.textMuted,
+                                    )
                                 },
                                 trailingIcon = {
                                     IconButton(
-                                        onClick = { confirmPasswordVisible = !confirmPasswordVisible },
-                                        modifier = Modifier.testTag("auth_confirm_visibility_btn"),
+                                        onClick = { passwordVisible = !passwordVisible },
+                                        modifier = Modifier.testTag("auth_password_visibility_btn"),
                                     ) {
                                         Icon(
-                                            imageVector = if (confirmPasswordVisible) {
+                                            imageVector = if (passwordVisible) {
                                                 Icons.Rounded.VisibilityOff
                                             } else {
                                                 Icons.Rounded.Visibility
                                             },
-                                            contentDescription = if (confirmPasswordVisible) "Hide confirm password" else "Show confirm password",
+                                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                            tint = c.textSecondary,
                                         )
                                     }
                                 },
-                                visualTransformation = if (confirmPasswordVisible) {
+                                visualTransformation = if (passwordVisible) {
                                     VisualTransformation.None
                                 } else {
                                     PasswordVisualTransformation()
                                 },
-                                singleLine = true,
-                                enabled = !isLoading,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = fieldColors,
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Password,
-                                    imeAction = ImeAction.Done,
+                                    imeAction = if (isSignUp) ImeAction.Next else ImeAction.Done,
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onDone = { submitEmailAuth() },
+                                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                                    onDone = { triggerSubmit() },
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("auth_confirm_password_input"),
+                                    .testTag("auth_password_input"),
                             )
+                        }
+
+                        if (isSignUp) {
+                            CodexLabeledField(label = "Confirm password") {
+                                OutlinedTextField(
+                                    value = confirmPassword,
+                                    onValueChange = { confirmPassword = it.take(128) },
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    shape = RoundedCornerShape(13.dp),
+                                    colors = fieldColors,
+                                    placeholder = { Text("Repeat password", color = c.textMuted) },
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { confirmVisible = !confirmVisible },
+                                            modifier = Modifier.testTag("auth_confirm_visibility_btn"),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (confirmVisible) {
+                                                    Icons.Rounded.VisibilityOff
+                                                } else {
+                                                    Icons.Rounded.Visibility
+                                                },
+                                                contentDescription = if (confirmVisible) "Hide confirm password" else "Show confirm password",
+                                                tint = c.textSecondary,
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (confirmVisible) {
+                                        VisualTransformation.None
+                                    } else {
+                                        PasswordVisualTransformation()
+                                    },
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { triggerSubmit() },
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_confirm_password_input"),
+                                )
+                            }
                         } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -386,193 +625,226 @@ fun AuthScreen(
                             ) {
                                 TextButton(
                                     enabled = !isLoading,
-                                    onClick = { showResetDialog = true },
+                                    onClick = { onForgotPassword(email) },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("auth_forgot_password_btn"),
                                 ) {
                                     Text(
                                         text = "Forgot password?",
+                                        style = MaterialTheme.typography.labelLarge,
                                         color = c.accent,
-                                        fontWeight = FontWeight.SemiBold,
                                     )
                                 }
                             }
                         }
-
-                        if (!statusNotice.isNullOrBlank()) {
-                            CodexHintBox(text = statusNotice.orEmpty())
-                        }
-
-                        errorInfo?.let { err ->
-                            CodexHintBox(
-                                text = "${err.title}: ${err.message}",
-                                isWarning = true,
-                                icon = Icons.Rounded.ErrorOutline,
-                            )
-                            if (err.showSupportDetails) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    TextButton(
-                                        onClick = { showDiagnostics = !showDiagnostics },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) {
-                                        Text(
-                                            if (showDiagnostics) "Hide details" else "Support details",
-                                            color = c.accent,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            cm?.setPrimaryClip(
-                                                ClipData.newPlainText("Cashero Sign-In Error", err.diagnosticDetails)
-                                            )
-                                            copiedFeedback = true
-                                        },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("copy_auth_error_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(if (copiedFeedback) "Copied" else "Copy")
-                                    }
-                                }
-                                if (showDiagnostics) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = c.cardAlt,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            text = err.diagnosticDetails,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.textSecondary,
-                                            modifier = Modifier.padding(12.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        CodexPrimaryButton(
-                            text = when {
-                                isLoading -> loadingLabel
-                                isSignUp -> "Create account"
-                                else -> "Sign in with email"
-                            },
-                            enabled = !isLoading,
-                            onClick = { submitEmailAuth() },
-                            modifier = Modifier.testTag("auth_email_submit_btn"),
-                        )
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    HorizontalDivider(modifier = Modifier.weight(1f), color = c.border)
-                    Text(
-                        text = "or",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.textSecondary,
+                if (!statusNotice.isNullOrBlank()) {
+                    CodexHintBox(text = statusNotice)
+                }
+
+                errorInfo?.let { err ->
+                    CodexHintBox(
+                        text = "${err.title}: ${err.message}",
+                        isWarning = true,
                     )
-                    HorizontalDivider(modifier = Modifier.weight(1f), color = c.border)
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CodexPrimaryButton(
+                        text = when {
+                            isLoading -> if (isSignUp) "Creating account..." else "Signing in..."
+                            isSignUp -> "Create account"
+                            else -> "Sign in"
+                        },
+                        enabled = !isLoading,
+                        onClick = { triggerSubmit() },
+                        modifier = Modifier.testTag("auth_email_submit_btn"),
+                    )
                     CodexSoftButton(
                         text = "Continue with Google",
-                        icon = Icons.Rounded.AccountCircle,
                         enabled = !isLoading,
-                        onClick = { launchGoogleSignIn() },
-                        modifier = Modifier.testTag("google_sign_in_button"),
+                        onClick = onContinueWithGoogle,
                     )
-                    TextButton(
-                        enabled = !isLoading,
-                        onClick = onContinueAsGuest,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("continue_guest_button"),
-                    ) {
-                        Text(
-                            text = "Continue as guest on this device",
-                            color = c.textSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                 }
+
+                Text(
+                    text = "Next, you will review and accept our Terms of Service and Privacy Policy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(
-                        onClick = { activeLegalDoc = LegalDocType.TERMS },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("auth_terms_link_btn"),
+                        onClick = { onOpenLegal(LegalDocType.TERMS) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text(
-                            text = "Terms of Service",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.accent,
-                            fontWeight = FontWeight.Medium,
-                        )
+                        Text("Terms of service", style = MaterialTheme.typography.bodySmall, color = c.accent)
                     }
-                    Text(
-                        text = "and",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.textSecondary,
-                    )
                     TextButton(
-                        onClick = { activeLegalDoc = LegalDocType.PRIVACY },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("auth_privacy_link_btn"),
+                        onClick = { onOpenLegal(LegalDocType.PRIVACY) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text(
-                            text = "Privacy Policy",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.accent,
-                            fontWeight = FontWeight.Medium,
-                        )
+                        Text("Privacy policy", style = MaterialTheme.typography.bodySmall, color = c.accent)
                     }
                 }
             }
         }
     }
+}
 
-    if (showResetDialog) {
-        PasswordResetDialog(
-            initialEmail = email,
-            onDismiss = { showResetDialog = false },
-            onSent = { sentMessage ->
-                showResetDialog = false
-                errorInfo = null
-                statusNotice = sentMessage
-            },
-        )
+@Composable
+private fun SignInErrorView(
+    error: AuthErrorInfo,
+    isLoading: Boolean,
+    onRetry: () -> Unit,
+    onContinueAsGuest: () -> Unit,
+    onUseEmail: () -> Unit,
+) {
+    val context = LocalContext.current
+    val c = CasheroTheme.colors
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = c.bg) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
+            ) {
+                CodexArtBanner(
+                    icon = Icons.Rounded.WifiOff,
+                    height = 154.dp,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = error.title,
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = c.textPrimary,
+                    )
+                    Text(
+                        text = error.message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = c.textSecondary,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CodexPrimaryButton(
+                        text = "Try again",
+                        enabled = !isLoading,
+                        onClick = onRetry,
+                        modifier = Modifier.testTag("google_sign_in_button"),
+                    )
+                    CodexSoftButton(
+                        text = "Continue as guest",
+                        enabled = !isLoading,
+                        onClick = onContinueAsGuest,
+                        modifier = Modifier.testTag("continue_guest_button"),
+                    )
+                    TextButton(
+                        onClick = onUseEmail,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = "Sign in with email instead",
+                            color = c.accent,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { showDiagnostics = !showDiagnostics },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Support details",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = c.textPrimary,
+                        )
+                        Icon(
+                            imageVector = if (showDiagnostics) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (showDiagnostics) "Collapse" else "Expand",
+                            tint = c.textSecondary,
+                        )
+                    }
+                    AnimatedVisibility(visible = showDiagnostics) {
+                        Column(
+                            modifier = Modifier.padding(bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = error.diagnosticDetails,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.textSecondary,
+                            )
+                            TextButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(
+                                        ClipData.newPlainText("Cashero Sign-In Error", error.diagnosticDetails)
+                                    )
+                                    copiedFeedback = true
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("copy_auth_error_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (copiedFeedback) "Copied" else "Copy details")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+}
 
-    activeLegalDoc?.let { doc ->
-        LegalDocumentDialog(
-            docType = doc,
-            onDismiss = { activeLegalDoc = null },
+@Composable
+private fun CodexLabeledField(
+    label: String,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = CasheroTheme.colors.textPrimary,
         )
+        Spacer(Modifier.height(5.dp))
+        content()
     }
 }
 
@@ -595,7 +867,7 @@ private fun PasswordResetDialog(
         title = {
             Text(
                 text = "Reset password",
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleLarge,
                 color = c.textPrimary,
             )
         },
@@ -615,7 +887,7 @@ private fun PasswordResetDialog(
                     label = { Text("Email address") },
                     singleLine = true,
                     enabled = !sending,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(13.dp),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Email,
                         imeAction = ImeAction.Done,

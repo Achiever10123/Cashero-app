@@ -26,57 +26,67 @@ fun casheroTypography(scale: Float = 1f): Typography = Typography(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = (32f * scale).sp,
-        lineHeight = (38f * scale).sp,
-        letterSpacing = (-0.5).sp
+        lineHeight = (39f * scale).sp,
+        letterSpacing = (-1.2).sp
     ),
     headlineLarge = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = (24f * scale).sp,
+        fontSize = (25f * scale).sp,
         lineHeight = (30f * scale).sp,
-        letterSpacing = (-0.25).sp
+        letterSpacing = (-1.0).sp
     ),
     headlineMedium = TextStyle(
         fontFamily = InterFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = (20f * scale).sp,
-        lineHeight = (26f * scale).sp
+        fontWeight = FontWeight.Bold,
+        fontSize = (22f * scale).sp,
+        lineHeight = (27f * scale).sp,
+        letterSpacing = (-0.6).sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = (23f * scale).sp,
+        lineHeight = (28f * scale).sp,
+        letterSpacing = (-0.7).sp
     ),
     titleLarge = TextStyle(
         fontFamily = InterFontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = (18f * scale).sp,
-        lineHeight = (24f * scale).sp
+        lineHeight = (23f * scale).sp,
+        letterSpacing = (-0.45).sp
     ),
     titleMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = (15f * scale).sp,
-        lineHeight = (20f * scale).sp
+        lineHeight = (21f * scale).sp,
+        letterSpacing = (-0.15).sp
     ),
     titleSmall = TextStyle(
         fontFamily = InterFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = (13f * scale).sp,
-        lineHeight = (18f * scale).sp
+        fontWeight = FontWeight.SemiBold,
+        fontSize = (14.5f * scale).sp,
+        lineHeight = (20f * scale).sp
     ),
     bodyLarge = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = (15f * scale).sp,
-        lineHeight = (22f * scale).sp
+        lineHeight = (22.5f * scale).sp
     ),
     bodyMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = (13f * scale).sp,
-        lineHeight = (19f * scale).sp
+        fontSize = (14.5f * scale).sp,
+        lineHeight = (21f * scale).sp
     ),
     bodySmall = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = (12f * scale).sp,
-        lineHeight = (17f * scale).sp
+        fontSize = (13f * scale).sp,
+        lineHeight = (19f * scale).sp
     ),
     labelLarge = TextStyle(
         fontFamily = InterFontFamily,
@@ -87,15 +97,15 @@ fun casheroTypography(scale: Float = 1f): Typography = Typography(
     labelMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = (11f * scale).sp,
-        lineHeight = (15f * scale).sp,
-        letterSpacing = 0.6.sp
+        fontSize = (12f * scale).sp,
+        lineHeight = (16f * scale).sp,
+        letterSpacing = 0.2.sp
     ),
     labelSmall = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = (10f * scale).sp,
-        lineHeight = (14f * scale).sp,
-        letterSpacing = 0.8.sp
+        fontSize = (11.5f * scale).sp,
+        lineHeight = (15f * scale).sp,
+        letterSpacing = 0.1.sp
     )
 )

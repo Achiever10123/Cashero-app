@@ -319,7 +319,7 @@ data class CasheroBackup(
 )
 
 data class UserSettings(
-    val theme: String = "dark", // light, dark
+    val theme: String = "light", // light, dark
     val highContrast: Boolean = false,
     val textScale: Float = 1.0f,
     val currency: String = "USD",
