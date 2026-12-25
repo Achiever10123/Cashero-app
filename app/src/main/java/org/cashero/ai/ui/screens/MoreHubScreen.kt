@@ -63,6 +63,7 @@ enum class SubDestination(val title: String) {
     PAYOUTS("Monthly income"),
     SETTINGS("Settings"),
     HELP("Help & legal"),
+    NOTIFICATIONS("Notifications"),
     ADMIN_PANEL("Admin panel"),
 }
 

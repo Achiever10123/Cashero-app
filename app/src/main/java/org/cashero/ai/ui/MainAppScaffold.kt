@@ -137,6 +137,7 @@ import org.cashero.ai.ui.screens.IntelligenceScreen
 import org.cashero.ai.ui.screens.MoreHubScreen
 import org.cashero.ai.ui.screens.OnboardingScreen
 import org.cashero.ai.ui.screens.PayoutsScreen
+import org.cashero.ai.ui.screens.NotificationsScreen
 import org.cashero.ai.ui.screens.PinLockScreen
 import org.cashero.ai.ui.screens.QuickAddSheet
 import org.cashero.ai.ui.screens.RecoveryPhraseOverlay
@@ -179,7 +180,6 @@ fun MainAppScaffold(
     var activeSubDest by remember { mutableStateOf<SubDestination?>(null) }
     var showQuickAdd by remember { mutableStateOf(false) }
     var startQuickAddWithScan by remember { mutableStateOf(false) }
-    var showNotifs by remember { mutableStateOf(false) }
     var editingExpense by remember { mutableStateOf<Expense?>(null) }
     var pendingExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -465,7 +465,7 @@ fun MainAppScaffold(
                                 if (isDashboard) {
                                     val count = state.workspace.notifications.size
                                     IconButton(
-                                        onClick = { showNotifs = true },
+                                        onClick = { activeSubDest = SubDestination.NOTIFICATIONS },
                                         modifier = Modifier.testTag("header_notifications_btn"),
                                     ) {
                                         Surface(
@@ -706,6 +706,12 @@ fun MainAppScaffold(
                                         onSubmitFeedback = { cat, subj, msg ->
                                             viewModel.submitFeedback(cat, subj, msg)
                                         },
+                                    )
+                                    SubDestination.NOTIFICATIONS -> NotificationsScreen(
+                                        state = state,
+                                        onOpenAlertSettings = { activeSubDest = SubDestination.BUDGET_ALERTS },
+                                        onOpenDestination = { dest -> activeSubDest = dest },
+                                        onClearAll = { viewModel.clearNotifications() },
                                     )
                                     SubDestination.ADMIN_PANEL -> if (state.isAdmin) {
                                         AdminPanelScreen(
@@ -999,85 +1005,6 @@ fun MainAppScaffold(
                 }
             },
         )
-    }
-
-    if (showNotifs) {
-        ModalBottomSheet(
-            onDismissRequest = { showNotifs = false },
-            containerColor = CasheroTheme.colors.bg,
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Notifications", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Row {
-                        TextButton(onClick = {
-                            showNotifs = false
-                            activeSubDest = SubDestination.BUDGET_ALERTS
-                        }) { Text("Alert settings", color = CasheroTheme.colors.accent, fontWeight = FontWeight.SemiBold) }
-                        if (state.workspace.notifications.isNotEmpty()) {
-                            TextButton(onClick = { viewModel.clearNotifications() }) { Text("Clear all") }
-                        }
-                    }
-                }
-                if (state.workspace.notifications.isEmpty()) {
-                    org.cashero.ai.ui.components.CodexGroupedCard {
-                        Text(
-                            "No alerts right now. Budget warnings, recurring bills, and goal milestones show up here.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CasheroTheme.colors.textSecondary,
-                        )
-                    }
-                } else {
-                    org.cashero.ai.ui.components.CodexGroupedCard(
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    ) {
-                        state.workspace.notifications.forEachIndexed { idx, n ->
-                            val targetDest = when (n.type) {
-                                "budget" -> SubDestination.BUDGET_ALERTS
-                                "goal" -> SubDestination.GOALS
-                                "recurring" -> SubDestination.RECURRING
-                                else -> null
-                            }
-                            org.cashero.ai.ui.components.CodexLineRow(
-                                icon = Icons.Rounded.Notifications,
-                                title = n.message,
-                                subtitle = when (n.type) {
-                                    "budget" -> "Tap to review limits"
-                                    "goal" -> "Tap to view goal"
-                                    "recurring" -> "Tap to review bill"
-                                    else -> "In-app alert"
-                                },
-                                badgeTone = when (n.type) {
-                                    "budget" -> org.cashero.ai.ui.components.CodexBadgeTone.RED
-                                    "suspicious" -> org.cashero.ai.ui.components.CodexBadgeTone.PEACH
-                                    else -> org.cashero.ai.ui.components.CodexBadgeTone.forIndex(idx)
-                                },
-                                showChevron = targetDest != null,
-                                showDividerBelow = idx < state.workspace.notifications.lastIndex,
-                                onClick = targetDest?.let { dest ->
-                                    {
-                                        showNotifs = false
-                                        activeSubDest = dest
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 
     availableUpdate?.let { update ->
