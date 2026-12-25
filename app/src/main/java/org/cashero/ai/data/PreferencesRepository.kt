@@ -61,7 +61,6 @@ class PreferencesRepository(private val context: Context) {
         val PAYMENT_DETAILS = stringPreferencesKey("payment_details")
         val DEBT_STRATEGY = stringPreferencesKey("debt_strategy")
         val DEBT_EXTRA_MINOR = longPreferencesKey("debt_extra_payment_minor")
-        val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback_enabled")
         val GUEST_MODE = booleanPreferencesKey("guest_mode_enabled")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
@@ -69,6 +68,7 @@ class PreferencesRepository(private val context: Context) {
         val TERMS_ACCEPTED = booleanPreferencesKey("terms_accepted")
         val TERMS_ACCEPTED_AT = longPreferencesKey("terms_accepted_at_millis")
         val TERMS_ACCEPTED_VERSION = stringPreferencesKey("terms_accepted_version")
+        val HOME_GUIDE_DISMISSED = booleanPreferencesKey("home_guide_dismissed")
     }
 
     val guestMode: Flow<Boolean> = context.casheroDataStore.data.map { prefs ->
@@ -123,13 +123,13 @@ class PreferencesRepository(private val context: Context) {
             paymentDetails = prefs[Keys.PAYMENT_DETAILS] ?: "",
             debtStrategy = prefs[Keys.DEBT_STRATEGY] ?: "snowball",
             debtExtraPaymentMinor = prefs[Keys.DEBT_EXTRA_MINOR] ?: 0L,
-            soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
             autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
             dismissedUpdateTag = prefs[Keys.DISMISSED_UPDATE_TAG] ?: "",
             termsAccepted = prefs[Keys.TERMS_ACCEPTED] ?: false,
             termsAcceptedAtMillis = prefs[Keys.TERMS_ACCEPTED_AT] ?: 0L,
             termsAcceptedVersion = prefs[Keys.TERMS_ACCEPTED_VERSION] ?: "",
+            homeGuideDismissed = prefs[Keys.HOME_GUIDE_DISMISSED] ?: false,
         )
     }
 
@@ -262,9 +262,9 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateSoundEffects(enabled: Boolean) {
+    suspend fun setHomeGuideDismissed(dismissed: Boolean) {
         context.casheroDataStore.edit {
-            it[Keys.SOUND_EFFECTS] = enabled
+            it[Keys.HOME_GUIDE_DISMISSED] = dismissed
         }
     }
 

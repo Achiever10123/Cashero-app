@@ -207,7 +207,7 @@ fun CasheroTheme(
         darkTheme -> DarkExtra
         else -> LightExtra
     }
-    val typography = casheroTypography(textScale.coerceIn(1f, 1.5f))
+    val typography = casheroTypography(textScale.coerceIn(0.80f, 1.50f))
 
     CompositionLocalProvider(LocalCasheroColors provides extraColors) {
         MaterialTheme(

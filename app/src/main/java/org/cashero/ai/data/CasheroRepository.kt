@@ -20,7 +20,16 @@ import org.cashero.ai.domain.RecurringRule
 import org.cashero.ai.domain.SavingsGoal
 import org.cashero.ai.domain.WorkspaceData
 
-class CasheroRepository(private val dao: WorkspaceDao) {
+class CasheroRepository(
+    private val dao: WorkspaceDao,
+    private val userId: String = GUEST_USER_ID,
+) {
+    private val safeUserId: String = userId.trim().ifEmpty { GUEST_USER_ID }
+
+    fun forUser(targetUserId: String): CasheroRepository {
+        val cleaned = targetUserId.trim().ifEmpty { GUEST_USER_ID }
+        return if (cleaned == safeUserId) this else CasheroRepository(dao, cleaned)
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -28,7 +37,7 @@ class CasheroRepository(private val dao: WorkspaceDao) {
     }
 
     fun observeWorkspace(isDemo: Boolean): Flow<WorkspaceData> =
-        dao.observeRecords(isDemo).map { entities ->
+        dao.observeRecords(safeUserId, isDemo).map { entities ->
             val grouped = entities.groupBy { it.collection }
             WorkspaceData(
                 expenses = decodeList<Expense>(grouped[RecordCollections.EXPENSES]).sortedByDescending { it.date },
@@ -54,15 +63,17 @@ class CasheroRepository(private val dao: WorkspaceDao) {
             runCatching { json.decodeFromString<T>(entity.payloadJson) }.getOrNull()
         }
 
-    private suspend inline fun <reified T> upsert(collection: String, id: String, value: T, isDemo: Boolean) {
-        dao.upsertRecord(
-            WorkspaceRecordEntity(
-                collection = collection,
-                recordId = id,
-                isDemo = isDemo,
-                payloadJson = json.encodeToString(value)
-            )
+    private fun entity(collection: String, id: String, isDemo: Boolean, payload: String): WorkspaceRecordEntity =
+        WorkspaceRecordEntity(
+            userId = safeUserId,
+            collection = collection,
+            recordId = id,
+            isDemo = isDemo,
+            payloadJson = payload,
         )
+
+    private suspend inline fun <reified T> upsert(collection: String, id: String, value: T, isDemo: Boolean) {
+        dao.upsertRecord(entity(collection, id, isDemo, json.encodeToString(value)))
     }
 
     suspend fun saveExpense(expense: Expense, isDemo: Boolean) =
@@ -70,48 +81,48 @@ class CasheroRepository(private val dao: WorkspaceDao) {
 
     suspend fun saveExpenses(expenses: List<Expense>, isDemo: Boolean) {
         dao.upsertAll(expenses.map {
-            WorkspaceRecordEntity(RecordCollections.EXPENSES, it.id, isDemo, json.encodeToString(it))
+            entity(RecordCollections.EXPENSES, it.id, isDemo, json.encodeToString(it))
         })
     }
 
     suspend fun deleteExpense(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.EXPENSES, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.EXPENSES, id, isDemo)
 
     suspend fun savePayout(payout: Payout, isDemo: Boolean) =
         upsert(RecordCollections.PAYOUTS, payout.id, payout, isDemo)
 
     suspend fun deletePayout(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.PAYOUTS, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.PAYOUTS, id, isDemo)
 
     suspend fun saveGoal(goal: SavingsGoal, isDemo: Boolean) =
         upsert(RecordCollections.GOALS, goal.id, goal, isDemo)
 
     suspend fun deleteGoal(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.GOALS, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.GOALS, id, isDemo)
 
     suspend fun saveDebt(debt: DebtAccount, isDemo: Boolean) =
         upsert(RecordCollections.DEBTS, debt.id, debt, isDemo)
 
     suspend fun deleteDebt(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.DEBTS, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.DEBTS, id, isDemo)
 
     suspend fun saveRecurring(rule: RecurringRule, isDemo: Boolean) =
         upsert(RecordCollections.RECURRING, rule.id, rule, isDemo)
 
     suspend fun deleteRecurring(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.RECURRING, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.RECURRING, id, isDemo)
 
     suspend fun saveClient(client: Client, isDemo: Boolean) =
         upsert(RecordCollections.CLIENTS, client.id, client, isDemo)
 
     suspend fun deleteClient(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.CLIENTS, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.CLIENTS, id, isDemo)
 
     suspend fun saveIncomeStream(stream: IncomeStream, isDemo: Boolean) =
         upsert(RecordCollections.INCOME_STREAMS, stream.id, stream, isDemo)
 
     suspend fun deleteIncomeStream(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.INCOME_STREAMS, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.INCOME_STREAMS, id, isDemo)
 
     suspend fun saveProject(project: Project, isDemo: Boolean) =
         upsert(RecordCollections.PROJECTS, project.id, project, isDemo)
@@ -120,7 +131,7 @@ class CasheroRepository(private val dao: WorkspaceDao) {
         upsert(RecordCollections.INVOICES, invoice.id, invoice, isDemo)
 
     suspend fun deleteInvoice(id: String, isDemo: Boolean) =
-        dao.deleteRecord(RecordCollections.INVOICES, id, isDemo)
+        dao.deleteRecord(safeUserId, RecordCollections.INVOICES, id, isDemo)
 
     suspend fun saveIncomeRecord(record: IncomeRecord, isDemo: Boolean) =
         upsert(RecordCollections.INCOME_RECORDS, record.id, record, isDemo)
@@ -132,28 +143,28 @@ class CasheroRepository(private val dao: WorkspaceDao) {
         upsert(RecordCollections.ASSISTANT_MESSAGES, msg.id, msg, isDemo)
 
     suspend fun clearAssistantMessages(isDemo: Boolean) =
-        dao.clearCollection(RecordCollections.ASSISTANT_MESSAGES, isDemo)
+        dao.clearCollection(safeUserId, RecordCollections.ASSISTANT_MESSAGES, isDemo)
 
     suspend fun saveNotification(notification: AppNotification, isDemo: Boolean) =
         upsert(RecordCollections.NOTIFICATIONS, notification.id, notification, isDemo)
 
     suspend fun clearNotifications(isDemo: Boolean) =
-        dao.clearCollection(RecordCollections.NOTIFICATIONS, isDemo)
+        dao.clearCollection(safeUserId, RecordCollections.NOTIFICATIONS, isDemo)
 
     suspend fun replaceWorkspace(data: WorkspaceData, isDemo: Boolean) {
-        dao.clearWorkspace(isDemo)
+        dao.clearWorkspace(safeUserId, isDemo)
         val entities = buildList {
-            data.expenses.forEach { add(WorkspaceRecordEntity(RecordCollections.EXPENSES, it.id, isDemo, json.encodeToString(it))) }
-            data.payouts.forEach { add(WorkspaceRecordEntity(RecordCollections.PAYOUTS, it.id, isDemo, json.encodeToString(it))) }
-            data.goals.forEach { add(WorkspaceRecordEntity(RecordCollections.GOALS, it.id, isDemo, json.encodeToString(it))) }
-            data.debts.forEach { add(WorkspaceRecordEntity(RecordCollections.DEBTS, it.id, isDemo, json.encodeToString(it))) }
-            data.recurring.forEach { add(WorkspaceRecordEntity(RecordCollections.RECURRING, it.id, isDemo, json.encodeToString(it))) }
-            data.clients.forEach { add(WorkspaceRecordEntity(RecordCollections.CLIENTS, it.id, isDemo, json.encodeToString(it))) }
-            data.invoices.forEach { add(WorkspaceRecordEntity(RecordCollections.INVOICES, it.id, isDemo, json.encodeToString(it))) }
-            data.incomeStreams.forEach { add(WorkspaceRecordEntity(RecordCollections.INCOME_STREAMS, it.id, isDemo, json.encodeToString(it))) }
-            data.incomeRecords.forEach { add(WorkspaceRecordEntity(RecordCollections.INCOME_RECORDS, it.id, isDemo, json.encodeToString(it))) }
-            data.projects.forEach { add(WorkspaceRecordEntity(RecordCollections.PROJECTS, it.id, isDemo, json.encodeToString(it))) }
-            data.fundTransactions.forEach { add(WorkspaceRecordEntity(RecordCollections.FUND_TRANSACTIONS, it.id, isDemo, json.encodeToString(it))) }
+            data.expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, isDemo, json.encodeToString(it))) }
+            data.payouts.forEach { add(entity(RecordCollections.PAYOUTS, it.id, isDemo, json.encodeToString(it))) }
+            data.goals.forEach { add(entity(RecordCollections.GOALS, it.id, isDemo, json.encodeToString(it))) }
+            data.debts.forEach { add(entity(RecordCollections.DEBTS, it.id, isDemo, json.encodeToString(it))) }
+            data.recurring.forEach { add(entity(RecordCollections.RECURRING, it.id, isDemo, json.encodeToString(it))) }
+            data.clients.forEach { add(entity(RecordCollections.CLIENTS, it.id, isDemo, json.encodeToString(it))) }
+            data.invoices.forEach { add(entity(RecordCollections.INVOICES, it.id, isDemo, json.encodeToString(it))) }
+            data.incomeStreams.forEach { add(entity(RecordCollections.INCOME_STREAMS, it.id, isDemo, json.encodeToString(it))) }
+            data.incomeRecords.forEach { add(entity(RecordCollections.INCOME_RECORDS, it.id, isDemo, json.encodeToString(it))) }
+            data.projects.forEach { add(entity(RecordCollections.PROJECTS, it.id, isDemo, json.encodeToString(it))) }
+            data.fundTransactions.forEach { add(entity(RecordCollections.FUND_TRANSACTIONS, it.id, isDemo, json.encodeToString(it))) }
         }
         if (entities.isNotEmpty()) dao.upsertAll(entities)
     }
@@ -178,31 +189,33 @@ class CasheroRepository(private val dao: WorkspaceDao) {
     }
 
     suspend fun replaceSyncedWorkspace(data: WorkspaceData) {
-        val localMessages = dao.getRecordsByCollection(RecordCollections.ASSISTANT_MESSAGES, isDemo = false)
-        val localNotifs = dao.getRecordsByCollection(RecordCollections.NOTIFICATIONS, isDemo = false)
-        dao.clearWorkspace(isDemo = false)
+        val localMessages = dao.getRecordsByCollection(safeUserId, RecordCollections.ASSISTANT_MESSAGES, isDemo = false)
+        val localNotifs = dao.getRecordsByCollection(safeUserId, RecordCollections.NOTIFICATIONS, isDemo = false)
+        dao.clearWorkspace(safeUserId, isDemo = false)
         val entities = buildList {
-            data.expenses.forEach { add(WorkspaceRecordEntity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
-            data.payouts.forEach { add(WorkspaceRecordEntity(RecordCollections.PAYOUTS, it.id, false, json.encodeToString(it))) }
-            data.goals.forEach { add(WorkspaceRecordEntity(RecordCollections.GOALS, it.id, false, json.encodeToString(it))) }
-            data.debts.forEach { add(WorkspaceRecordEntity(RecordCollections.DEBTS, it.id, false, json.encodeToString(it))) }
-            data.recurring.forEach { add(WorkspaceRecordEntity(RecordCollections.RECURRING, it.id, false, json.encodeToString(it))) }
-            data.clients.forEach { add(WorkspaceRecordEntity(RecordCollections.CLIENTS, it.id, false, json.encodeToString(it))) }
-            data.invoices.forEach { add(WorkspaceRecordEntity(RecordCollections.INVOICES, it.id, false, json.encodeToString(it))) }
-            data.incomeStreams.forEach { add(WorkspaceRecordEntity(RecordCollections.INCOME_STREAMS, it.id, false, json.encodeToString(it))) }
-            data.incomeRecords.forEach { add(WorkspaceRecordEntity(RecordCollections.INCOME_RECORDS, it.id, false, json.encodeToString(it))) }
-            data.projects.forEach { add(WorkspaceRecordEntity(RecordCollections.PROJECTS, it.id, false, json.encodeToString(it))) }
-            data.fundTransactions.forEach { add(WorkspaceRecordEntity(RecordCollections.FUND_TRANSACTIONS, it.id, false, json.encodeToString(it))) }
+            data.expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
+            data.payouts.forEach { add(entity(RecordCollections.PAYOUTS, it.id, false, json.encodeToString(it))) }
+            data.goals.forEach { add(entity(RecordCollections.GOALS, it.id, false, json.encodeToString(it))) }
+            data.debts.forEach { add(entity(RecordCollections.DEBTS, it.id, false, json.encodeToString(it))) }
+            data.recurring.forEach { add(entity(RecordCollections.RECURRING, it.id, false, json.encodeToString(it))) }
+            data.clients.forEach { add(entity(RecordCollections.CLIENTS, it.id, false, json.encodeToString(it))) }
+            data.invoices.forEach { add(entity(RecordCollections.INVOICES, it.id, false, json.encodeToString(it))) }
+            data.incomeStreams.forEach { add(entity(RecordCollections.INCOME_STREAMS, it.id, false, json.encodeToString(it))) }
+            data.incomeRecords.forEach { add(entity(RecordCollections.INCOME_RECORDS, it.id, false, json.encodeToString(it))) }
+            data.projects.forEach { add(entity(RecordCollections.PROJECTS, it.id, false, json.encodeToString(it))) }
+            data.fundTransactions.forEach { add(entity(RecordCollections.FUND_TRANSACTIONS, it.id, false, json.encodeToString(it))) }
             addAll(localMessages)
             addAll(localNotifs)
         }
         if (entities.isNotEmpty()) dao.upsertAll(entities)
     }
 
+    suspend fun clearAllForCurrentUser() = dao.clearAllForUser(safeUserId)
+
     suspend fun hasAnyRecords(isDemo: Boolean): Boolean =
-        dao.getRecordsByCollection(RecordCollections.EXPENSES, isDemo).isNotEmpty() ||
-            dao.getRecordsByCollection(RecordCollections.PAYOUTS, isDemo).isNotEmpty() ||
-            dao.getRecordsByCollection(RecordCollections.GOALS, isDemo).isNotEmpty() ||
-            dao.getRecordsByCollection(RecordCollections.DEBTS, isDemo).isNotEmpty() ||
-            dao.getRecordsByCollection(RecordCollections.INCOME_RECORDS, isDemo).isNotEmpty()
+        dao.getRecordsByCollection(safeUserId, RecordCollections.EXPENSES, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.PAYOUTS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.GOALS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.DEBTS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.INCOME_RECORDS, isDemo).isNotEmpty()
 }

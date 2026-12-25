@@ -22,11 +22,15 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import android.net.Uri
 import android.util.Log
 import org.cashero.ai.data.AdminRepository
 import org.cashero.ai.data.AnalyticsEventRecord
 import org.cashero.ai.data.AppUpdateInfo
 import org.cashero.ai.data.AppUpdateManager
+import org.cashero.ai.data.AuthErrorInfo
+import org.cashero.ai.data.AuthService
+import org.cashero.ai.data.AvatarManager
 import org.cashero.ai.data.CasheroRepository
 import org.cashero.ai.data.CloudSyncRepository
 import org.cashero.ai.data.FeedbackEffect
@@ -102,9 +106,11 @@ data class CasheroUiState(
     val lastCheckinSummary: IntelligenceEngine.WeeklyCheckinSummary? = null,
     val userDisplayName: String = "",
     val userEmail: String = "",
+    val isEmailPasswordUser: Boolean = false,
+    val avatarBitmap: Bitmap? = null,
     val isGuest: Boolean = false,
     val isAdmin: Boolean = false,
-    val syncStatus: String = "Connecting…",
+    val syncStatus: String = "Connecting...",
     val isSyncing: Boolean = false,
     val aiLoading: Boolean = false,
     val aiError: String? = null,
@@ -113,25 +119,30 @@ data class CasheroUiState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CasheroViewModel(
-    private val repository: CasheroRepository,
+    baseRepository: CasheroRepository,
     private val preferences: PreferencesRepository,
     private val appContext: Context,
     private val userId: String,
     private val userDisplayName: String?,
     private val userEmail: String?,
+    private val userPhotoUrl: String? = null,
+    private val isEmailPasswordUser: Boolean = false,
     private val isGuest: Boolean = false,
+    private val startUnlocked: Boolean = false,
     private val cloudSync: CloudSyncRepository,
     private val geminiAi: GeminiAiService,
 ) : ViewModel() {
 
+    private val repository: CasheroRepository = baseRepository.forUser(userId)
     private val isAdmin: Boolean = !isGuest && AdminRepository.isAdminEmail(userEmail)
     private val adminRepository = AdminRepository(appContext)
 
     private val _activeMonthKey = MutableStateFlow(MoneyUtils.currentMonthKey())
     private val _activeYear = MutableStateFlow(LocalDate.now().year)
     private val _historyFilters = MutableStateFlow(HistoryFilters())
-    private val _isUnlocked = MutableStateFlow(false)
-    private val _pinGateInitialized = MutableStateFlow(false)
+    private val _isUnlocked = MutableStateFlow(startUnlocked)
+    private val _pinGateInitialized = MutableStateFlow(startUnlocked)
+    private val _avatarBitmap = MutableStateFlow<Bitmap?>(null)
     private val _pendingRecoveryPhrase = MutableStateFlow<List<String>?>(null)
     private val _dailyQuote = MutableStateFlow(QuoteService.randomFallback())
     private val _quoteLoading = MutableStateFlow(false)
@@ -192,8 +203,15 @@ class CasheroViewModel(
             AppUpdateManager.cleanupOldUpdateApks(appContext)
         }
         viewModelScope.launch {
+            val loadedAvatar = if (!userPhotoUrl.isNullOrBlank()) {
+                AvatarManager.fetchGoogleAvatarIfMissing(appContext, userId, userPhotoUrl)
+            } else {
+                AvatarManager.loadAvatarBitmap(appContext, userId)
+            }
+            _avatarBitmap.value = loadedAvatar
+        }
+        viewModelScope.launch {
             preferences.settings.collect { s ->
-                feedbackEngine.soundEnabled = s.soundEffectsEnabled
                 feedbackEngine.hapticEnabled = s.hapticFeedbackEnabled
                 if (!autoUpdateChecked) {
                     autoUpdateChecked = true
@@ -437,26 +455,33 @@ class CasheroViewModel(
     )
 
     val uiState: StateFlow<CasheroUiState> = combine(
-        preferences.settings,
-        workspaceFlow,
-        _activeMonthKey,
-        _activeYear,
-        _historyFilters,
-        _isUnlocked,
-        _pendingRecoveryPhrase,
+        combine(
+            preferences.settings,
+            workspaceFlow,
+            _activeMonthKey,
+            _activeYear,
+            _historyFilters,
+        ) { settings, workspace, activeMonth, activeYear, filters ->
+            CoreUi(settings, workspace, activeMonth, activeYear, filters)
+        },
+        combine(
+            _isUnlocked,
+            _pendingRecoveryPhrase,
+            _avatarBitmap,
+        ) { unlocked, recovery, avatar ->
+            SecurityUi(unlocked, recovery, avatar)
+        },
         extraUiFlow,
         aiAndSyncFlow,
-    ) { values ->
-        val settings = values[0] as UserSettings
-        val workspace = values[1] as WorkspaceData
-        val activeMonth = values[2] as String
-        val activeYear = values[3] as Int
-        val filters = values[4] as HistoryFilters
-        val unlocked = values[5] as Boolean
-        @Suppress("UNCHECKED_CAST")
-        val recovery = values[6] as List<String>?
-        val extra = values[7] as ExtraUi
-        val aiSync = values[8] as AiAndSyncUi
+    ) { core, security, extra, aiSync ->
+        val settings = core.settings
+        val workspace = core.workspace
+        val activeMonth = core.activeMonth
+        val activeYear = core.activeYear
+        val filters = core.filters
+        val unlocked = security.unlocked
+        val recovery = security.recovery
+        val avatar = security.avatar
 
         if (!_pinGateInitialized.value) {
             _pinGateInitialized.value = true
@@ -506,6 +531,8 @@ class CasheroViewModel(
             lastCheckinSummary = _lastCheckinSummary.value,
             userDisplayName = userDisplayName.orEmpty(),
             userEmail = userEmail.orEmpty(),
+            isEmailPasswordUser = isEmailPasswordUser,
+            avatarBitmap = avatar,
             isGuest = isGuest,
             isAdmin = isAdmin,
             syncStatus = aiSync.syncStatus,
@@ -518,6 +545,20 @@ class CasheroViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = CasheroUiState(isLoaded = false)
+    )
+
+    private data class CoreUi(
+        val settings: UserSettings,
+        val workspace: WorkspaceData,
+        val activeMonth: String,
+        val activeYear: Int,
+        val filters: HistoryFilters,
+    )
+
+    private data class SecurityUi(
+        val unlocked: Boolean,
+        val recovery: List<String>?,
+        val avatar: Bitmap?,
     )
 
     private fun isDemo(): Boolean = uiState.value.settings.demoMode
@@ -721,19 +762,6 @@ class CasheroViewModel(
         }
     }
 
-    fun setSoundEffects(enabled: Boolean) {
-        feedbackEngine.soundEnabled = enabled
-        viewModelScope.launch {
-            preferences.updateSoundEffects(enabled)
-            if (enabled) {
-                feedbackEngine.playSoundOnly(FeedbackEffect.TOGGLE_ON)
-            }
-            if (feedbackEngine.hapticEnabled) {
-                feedbackEngine.playHapticOnly(if (enabled) FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
-            }
-        }
-    }
-
     fun setHapticFeedback(enabled: Boolean) {
         feedbackEngine.hapticEnabled = enabled
         viewModelScope.launch {
@@ -741,22 +769,60 @@ class CasheroViewModel(
             if (enabled) {
                 feedbackEngine.playHapticOnly(FeedbackEffect.TOGGLE_ON)
             }
-            if (feedbackEngine.soundEnabled) {
-                feedbackEngine.playSoundOnly(if (enabled) FeedbackEffect.TOGGLE_ON else FeedbackEffect.TOGGLE_OFF)
-            }
         }
-    }
-
-    fun previewSound() {
-        feedbackEngine.playSoundOnly(FeedbackEffect.TOGGLE_ON)
     }
 
     fun previewHaptic() {
         feedbackEngine.playHapticOnly(FeedbackEffect.SUCCESS)
     }
 
-    fun previewChime() {
-        feedbackEngine.play(FeedbackEffect.MILESTONE, forceSound = true, forceHaptic = feedbackEngine.hapticEnabled)
+    fun setHomeGuideDismissed(dismissed: Boolean) {
+        viewModelScope.launch {
+            preferences.setHomeGuideDismissed(dismissed)
+        }
+    }
+
+    fun saveCustomAvatar(uri: Uri) {
+        viewModelScope.launch {
+            AvatarManager.saveCustomAvatarFromUri(appContext, userId, uri)
+                .onSuccess { bitmap ->
+                    _avatarBitmap.value = bitmap
+                    feedbackEngine.play(FeedbackEffect.SUCCESS)
+                    emitMessage("Profile picture updated.")
+                }
+                .onFailure { err ->
+                    feedbackEngine.play(FeedbackEffect.ERROR)
+                    emitMessage(err.message ?: "Could not save profile picture.")
+                }
+        }
+    }
+
+    fun removeCustomAvatar() {
+        viewModelScope.launch {
+            AvatarManager.deleteAvatar(appContext, userId)
+            _avatarBitmap.value = null
+            feedbackEngine.play(FeedbackEffect.DELETE)
+            emitMessage("Profile picture removed.")
+        }
+    }
+
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+    ): AuthErrorInfo? {
+        val error = AuthService.changePassword(
+            currentPassword = currentPassword,
+            newPassword = newPassword,
+            confirmPassword = confirmPassword,
+        )
+        if (error == null) {
+            feedbackEngine.play(FeedbackEffect.SUCCESS)
+            emitMessage("Password updated securely.")
+        } else {
+            feedbackEngine.play(FeedbackEffect.ERROR)
+        }
+        return error
     }
 
     fun setAutoUpdateEnabled(enabled: Boolean) {
@@ -951,13 +1017,17 @@ class CasheroViewModel(
             return
         }
         viewModelScope.launch {
-            val salt = PinSecurity.generateSaltHex()
-            val hash = PinSecurity.hashPin(pin, salt)
-            val phrase = PinSecurity.generateRecoveryPhrase()
-            val phraseHash = PinSecurity.hashRecoveryPhrase(phrase.joinToString(" "))
-            preferences.savePin(hash, salt, phraseHash)
+            val (hash, salt, phrase, phraseHash) = withContext(Dispatchers.Default) {
+                val generatedSalt = PinSecurity.generateSaltHex()
+                val hashedPin = PinSecurity.hashPin(pin, generatedSalt)
+                val generatedPhrase = PinSecurity.generateRecoveryPhrase()
+                val hashedPhrase = PinSecurity.hashRecoveryPhrase(generatedPhrase.joinToString(" "))
+                listOf(hashedPin, generatedSalt, generatedPhrase, hashedPhrase)
+            }
+            preferences.savePin(hash as String, salt as String, phraseHash as String)
             _isUnlocked.value = true
-            _pendingRecoveryPhrase.value = phrase
+            @Suppress("UNCHECKED_CAST")
+            _pendingRecoveryPhrase.value = phrase as List<String>
         }
     }
 
@@ -2088,20 +2158,26 @@ class CasheroViewModel(
         private val userId: String,
         private val userDisplayName: String?,
         private val userEmail: String?,
+        private val userPhotoUrl: String? = null,
+        private val isEmailPasswordUser: Boolean = false,
         private val isGuest: Boolean = false,
+        private val startUnlocked: Boolean = false,
         private val cloudSync: CloudSyncRepository,
         private val geminiAi: GeminiAiService,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
             CasheroViewModel(
-                repository = repository,
+                baseRepository = repository,
                 preferences = preferences,
                 appContext = appContext.applicationContext,
                 userId = userId,
                 userDisplayName = userDisplayName,
                 userEmail = userEmail,
+                userPhotoUrl = userPhotoUrl,
+                isEmailPasswordUser = isEmailPasswordUser,
                 isGuest = isGuest,
+                startUnlocked = startUnlocked,
                 cloudSync = cloudSync,
                 geminiAi = geminiAi,
             ) as T

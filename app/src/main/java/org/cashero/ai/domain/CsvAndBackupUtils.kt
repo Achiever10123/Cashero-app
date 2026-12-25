@@ -37,8 +37,14 @@ object CsvAndBackupUtils {
         encodeDefaults = true
     }
 
-    private fun protectSpreadsheetText(value: String): String =
-        if (Regex("^[\\s]*[=+\\-@]").containsMatchIn(value)) "'$value" else value
+    const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
+    const val MAX_RECORDS_PER_COLLECTION = 10_000
+    const val MAX_MONEY_MINOR = 999_999_999_999L
+
+    internal fun protectSpreadsheetText(value: String): String {
+        val cleaned = value.replace("\u0000", "")
+        return if (Regex("^[\\s\\t\\r\\n]*[=+\\-@%]").containsMatchIn(cleaned)) "'$cleaned" else cleaned
+    }
 
     private fun csvCell(value: String): String =
         "\"${protectSpreadsheetText(value).replace("\"", "\"\"")}\""
@@ -275,7 +281,38 @@ object CsvAndBackupUtils {
     }
 
     fun parseBackupJson(raw: String): Result<CasheroBackup> = runCatching {
-        json.decodeFromString<CasheroBackup>(raw)
+        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
+            "Backup file is too large (max 10 MB)."
+        }
+        val decoded = json.decodeFromString<CasheroBackup>(raw)
+        require(decoded.expenses.size <= MAX_RECORDS_PER_COLLECTION) { "Too many expenses in backup." }
+        require(decoded.payouts.size <= MAX_RECORDS_PER_COLLECTION) { "Too many payouts in backup." }
+        require(decoded.goals.size <= MAX_RECORDS_PER_COLLECTION) { "Too many goals in backup." }
+        require(decoded.debts.size <= MAX_RECORDS_PER_COLLECTION) { "Too many debts in backup." }
+        require(decoded.recurring.size <= MAX_RECORDS_PER_COLLECTION) { "Too many recurring rules in backup." }
+        require(decoded.clients.size <= MAX_RECORDS_PER_COLLECTION) { "Too many clients in backup." }
+        require(decoded.invoices.size <= MAX_RECORDS_PER_COLLECTION) { "Too many invoices in backup." }
+        require(decoded.incomeStreams.size <= MAX_RECORDS_PER_COLLECTION) { "Too many income streams in backup." }
+        require(decoded.incomeRecords.size <= MAX_RECORDS_PER_COLLECTION) { "Too many income records in backup." }
+        require(decoded.projects.size <= MAX_RECORDS_PER_COLLECTION) { "Too many projects in backup." }
+        require(decoded.fundTransactions.size <= MAX_RECORDS_PER_COLLECTION) { "Too many fund entries in backup." }
+        require(decoded.expenses.all { it.amountMinor in 0L..MAX_MONEY_MINOR }) {
+            "Backup contains an invalid expense amount."
+        }
+        require(decoded.payouts.all { it.amountMinor in 0L..MAX_MONEY_MINOR }) {
+            "Backup contains an invalid payout amount."
+        }
+        require(decoded.incomeRecords.all { it.amountMinor in 0L..MAX_MONEY_MINOR }) {
+            "Backup contains an invalid income amount."
+        }
+        require(decoded.taxReserveRate in 0.0..100.0) { "Backup contains an invalid tax reserve rate." }
+        decoded.copy(
+            currency = decoded.currency.trim().uppercase().take(8).ifBlank { "USD" },
+            profile = if (decoded.profile == "freelancer") "freelancer" else "personal",
+            taxPaidMinor = decoded.taxPaidMinor.coerceIn(0L, MAX_MONEY_MINOR),
+            emergencyFundMonthlyTargetMinor = decoded.emergencyFundMonthlyTargetMinor.coerceIn(0L, MAX_MONEY_MINOR),
+            monthlyBudgetMinor = decoded.monthlyBudgetMinor?.coerceIn(0L, MAX_MONEY_MINOR),
+        )
     }
 
     fun previewBackup(backup: CasheroBackup): BackupPreviewSummary = BackupPreviewSummary(

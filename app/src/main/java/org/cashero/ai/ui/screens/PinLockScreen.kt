@@ -1,7 +1,5 @@
 package org.cashero.ai.ui.screens
 
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -62,10 +60,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.cashero.ai.ui.components.BiometricCapability
+import org.cashero.ai.ui.components.BiometricHelper
 import org.cashero.ai.ui.components.CasheroLogoBadge
 import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
@@ -110,41 +108,19 @@ fun PinLockScreen(
     }
 
     val canUseBiometric = remember(context, biometricEnabled) {
-        if (!biometricEnabled) false
-        else {
-            val bm = BiometricManager.from(context)
-            bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
-                BiometricManager.BIOMETRIC_SUCCESS
-        }
+        biometricEnabled && BiometricHelper.checkCapability(context) == BiometricCapability.READY
     }
 
     val launchBiometric: () -> Unit = {
-        val activity = context.findActivity() as? FragmentActivity
-        if (activity != null && canUseBiometric) {
-            val executor = ContextCompat.getMainExecutor(activity)
-            val prompt = BiometricPrompt(
-                activity,
-                executor,
-                object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        onBiometricSuccess()
-                    }
-
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
-                            errorCode != BiometricPrompt.ERROR_USER_CANCELED
-                        ) {
-                            error = errString.toString()
-                        }
-                    }
-                },
+        if (canUseBiometric) {
+            BiometricHelper.showPrompt(
+                context = context,
+                title = "Unlock Cashero",
+                subtitle = "Use your fingerprint or face to access your finances",
+                negativeButtonText = "Use PIN",
+                onSuccess = onBiometricSuccess,
+                onError = { msg -> error = msg },
             )
-            val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Cashero")
-                .setSubtitle("Use your fingerprint or face to access your finances")
-                .setNegativeButtonText("Use PIN")
-                .build()
-            prompt.authenticate(info)
         }
     }
 

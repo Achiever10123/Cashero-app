@@ -10,15 +10,27 @@ import javax.crypto.spec.PBEKeySpec
 class PinSecurityTest {
 
     @Test
-    fun hashAndVerifyV3Pin() {
+    fun hashAndVerifyV4Pin() {
         val salt = PinSecurity.generateSaltHex()
         val hash = PinSecurity.hashPin("4829", salt)
 
-        assertTrue(hash.startsWith("v3:4096:"))
+        assertTrue(hash.startsWith("v4:65536:"))
         assertFalse(PinSecurity.needsUpgrade(hash))
         assertTrue(PinSecurity.verifyPin("4829", hash, salt))
         assertFalse(PinSecurity.verifyPin("0000", hash, salt))
         assertFalse(PinSecurity.verifyPin("482", hash, salt))
+    }
+
+    @Test
+    fun verifyV3HashAndFlagForUpgrade() {
+        val salt = PinSecurity.generateSaltHex()
+        val saltBytes = salt.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val v3Spec = PBEKeySpec("4829".toCharArray(), saltBytes, 4_096, 256)
+        val v3Hex = factory.generateSecret(v3Spec).encoded.joinToString("") { "%02x".format(it) }
+        val v3Stored = "v3:4096:$v3Hex"
+        assertTrue(PinSecurity.needsUpgrade(v3Stored))
+        assertTrue(PinSecurity.verifyPin("4829", v3Stored, salt))
     }
 
     @Test

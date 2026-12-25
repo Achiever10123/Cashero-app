@@ -1,6 +1,10 @@
 package org.cashero.ai.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -19,18 +23,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,19 +56,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.cashero.ai.BuildConfig
+import org.cashero.ai.data.AuthErrorInfo
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.domain.SupportedCurrency
 import org.cashero.ai.ui.CasheroUiState
+import org.cashero.ai.ui.components.BiometricCapability
+import org.cashero.ai.ui.components.BiometricHelper
 import org.cashero.ai.ui.components.CodexBadgeTone
-import org.cashero.ai.ui.components.CodexDestructiveTextButton
 import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
 import org.cashero.ai.ui.components.CodexLineRow
@@ -70,6 +83,7 @@ import org.cashero.ai.ui.components.CodexPillChip
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.UserAvatarCircle
 import org.cashero.ai.ui.theme.CasheroTheme
 
 private enum class SettingsSection(val title: String) {
@@ -97,14 +111,10 @@ fun SettingsScreen(
     onExitDemo: () -> Unit,
     onResetDemo: () -> Unit,
     onSetupPin: (String) -> Unit,
-    onDisablePin: () -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit = {},
     onSetHideBalances: (Boolean) -> Unit = {},
-    onSetSoundEffects: (Boolean) -> Unit = {},
     onSetHapticFeedback: (Boolean) -> Unit = {},
-    onTestSound: () -> Unit = {},
     onTestHaptic: () -> Unit = {},
-    onTestChime: () -> Unit = {},
     onSetAutoLockTimeout: (Int) -> Unit = {},
     onSaveBusinessDetails: (name: String, email: String, address: String, payment: String) -> Unit = { _, _, _, _ -> },
     onExportBackupJson: () -> Unit,
@@ -113,17 +123,34 @@ fun SettingsScreen(
     onSyncNow: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onRequestSignIn: () -> Unit = {},
+    onSaveCustomAvatar: (Uri) -> Unit = {},
+    onRemoveCustomAvatar: () -> Unit = {},
+    onChangePassword: suspend (current: String, next: String, confirm: String) -> AuthErrorInfo? = { _, _, _ -> null },
     isCheckingUpdates: Boolean = false,
     updateStatusMessage: String? = null,
     onSetAutoUpdateEnabled: (Boolean) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
 ) {
     val c = CasheroTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val s = state.settings
     val curr = SupportedCurrency.fromCode(s.currency)
 
     var activeSection by remember { mutableStateOf<SettingsSection?>(null) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var biometricTestStatus by remember { mutableStateOf<String?>(null) }
+
+    val biometricCapability = remember(context) { BiometricHelper.checkCapability(context) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onSaveCustomAvatar(uri)
+        }
+    }
 
     BackHandler(enabled = activeSection != null) {
         activeSection = null
@@ -133,6 +160,16 @@ fun SettingsScreen(
         s.highContrast -> "High contrast"
         s.theme == "dark" -> "Dark"
         else -> "Light"
+    }
+
+    val textScaleChoices = remember {
+        listOf(
+            0.85f to "85%",
+            1.0f to "100%",
+            1.15f to "115%",
+            1.30f to "130%",
+            1.45f to "145%",
+        )
     }
 
     LazyColumn(
@@ -149,7 +186,7 @@ fun SettingsScreen(
                     CodexLineRow(
                         icon = Icons.Rounded.CloudSync,
                         title = "Account & sync",
-                        subtitle = if (state.isGuest) "Guest (on this phone only)" else state.userEmail.ifBlank { "Google account" },
+                        subtitle = if (state.isGuest) "Guest (on this phone only)" else state.userEmail.ifBlank { "Signed-in account" },
                         badgeTone = CodexBadgeTone.MINT,
                         showChevron = true,
                         showDividerBelow = true,
@@ -183,7 +220,11 @@ fun SettingsScreen(
                     CodexLineRow(
                         icon = Icons.Rounded.Lock,
                         title = "Privacy & security",
-                        subtitle = if (s.pinEnabled) "PIN lock enabled" else "No PIN lock set",
+                        subtitle = if (s.biometricEnabled && biometricCapability == BiometricCapability.READY) {
+                            "PIN + fingerprint/face unlock"
+                        } else {
+                            "Mandatory 4-digit PIN active"
+                        },
                         badgeTone = CodexBadgeTone.MINT,
                         showChevron = true,
                         showDividerBelow = true,
@@ -259,26 +300,102 @@ fun SettingsScreen(
                 SettingsSection.ACCOUNT -> {
                     item(key = "sub_account") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CodexGroupedCard {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    UserAvatarCircle(
+                                        bitmap = state.avatarBitmap,
+                                        displayName = state.userDisplayName,
+                                        isGuest = state.isGuest,
+                                        size = 62.dp,
+                                        showBorder = true,
+                                        contentDescription = "Your profile picture",
+                                    )
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (state.isGuest) {
+                                                "Guest (local)"
+                                            } else {
+                                                state.userDisplayName.ifBlank { "Cashero account" }
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.textPrimary,
+                                        )
+                                        Text(
+                                            text = if (!state.isGuest && state.userEmail.isNotBlank()) {
+                                                state.userEmail
+                                            } else {
+                                                "Stored privately on this device"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = c.textSecondary,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CodexSoftButton(
+                                        text = if (state.avatarBitmap != null) "Change photo" else "Add photo",
+                                        icon = Icons.Rounded.PhotoLibrary,
+                                        onClick = {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("settings_pick_avatar_btn"),
+                                    )
+                                    if (state.avatarBitmap != null) {
+                                        CodexSoftButton(
+                                            text = "Remove",
+                                            icon = Icons.Rounded.DeleteOutline,
+                                            onClick = onRemoveCustomAvatar,
+                                            modifier = Modifier.weight(0.7f).testTag("settings_remove_avatar_btn"),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Photos are resized, metadata-stripped, and stored privately on your phone with no storage permission needed.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.textSecondary,
+                                )
+                            }
+
                             CodexHintBox(
-                                text = "Your records are always saved on this phone first. Cloud sync is optional when signed in with Google.",
+                                text = "Your records are always saved on this phone first. Cloud sync is active when signed in.",
                             )
+
                             CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
                                 CodexLineRow(
                                     icon = Icons.Rounded.CloudSync,
-                                    title = if (state.isGuest) "Guest (on this phone)" else state.userDisplayName.ifBlank { "Google account" },
-                                    subtitle = if (!state.isGuest && state.userEmail.isNotBlank()) state.userEmail else "Sign in to back up across devices",
-                                    badgeTone = CodexBadgeTone.MINT,
-                                    showDividerBelow = true,
-                                )
-                                CodexLineRow(
                                     title = "Sync status",
                                     trailingText = state.syncStatus,
                                     trailingColor = if (state.syncStatus.startsWith("Sync error") || state.syncStatus.startsWith("Sync failed")) c.red else c.accent,
+                                    badgeTone = CodexBadgeTone.MINT,
                                 )
                             }
+
+                            if (state.isEmailPasswordUser && !state.isGuest) {
+                                CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                                    CodexLineRow(
+                                        icon = Icons.Rounded.Password,
+                                        title = "Change password",
+                                        subtitle = "Email and password accounts only",
+                                        badgeTone = CodexBadgeTone.LAVENDER,
+                                        showChevron = true,
+                                        onClick = { showChangePasswordDialog = true },
+                                        modifier = Modifier.testTag("settings_change_password_btn"),
+                                    )
+                                }
+                            }
+
                             if (state.isGuest) {
                                 CodexPrimaryButton(
-                                    text = "Continue with Google",
+                                    text = "Sign in or create account",
                                     onClick = onRequestSignIn,
                                     modifier = Modifier.testTag("settings_sign_in_btn"),
                                 )
@@ -384,12 +501,18 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.height(14.dp))
                                 Text("Text size", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.textPrimary)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "100% is the enlarged standard reading size. Pick smaller or bigger anytime.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.textSecondary,
+                                )
                                 Spacer(Modifier.height(8.dp))
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(1.0f to "100%", 1.15f to "115%", 1.3f to "130%").forEach { (scale, label) ->
+                                    textScaleChoices.forEach { (scale, label) ->
                                         CodexPillChip(
                                             text = label,
-                                            selected = s.textScale == scale,
+                                            selected = kotlin.math.abs(s.textScale - scale) < 0.01f,
                                             onClick = { onSetTextScale(scale) },
                                         )
                                     }
@@ -397,20 +520,6 @@ fun SettingsScreen(
                             }
 
                             CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
-                                CodexLineRow(
-                                    icon = if (s.soundEffectsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                                    title = "UI audio effects",
-                                    subtitle = "Soft synthesized clicks and chimes",
-                                    badgeTone = CodexBadgeTone.MINT,
-                                    showDividerBelow = true,
-                                    trailingContent = {
-                                        Switch(
-                                            checked = s.soundEffectsEnabled,
-                                            onCheckedChange = onSetSoundEffects,
-                                            modifier = Modifier.testTag("switch_sound_effects"),
-                                        )
-                                    },
-                                )
                                 CodexLineRow(
                                     icon = Icons.Rounded.Vibration,
                                     title = "Haptic feedback",
@@ -426,25 +535,12 @@ fun SettingsScreen(
                                 )
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CodexSoftButton(
-                                    text = "Sound",
-                                    icon = Icons.Rounded.GraphicEq,
-                                    onClick = onTestSound,
-                                    modifier = Modifier.weight(1f).testTag("btn_test_sound"),
-                                )
-                                CodexSoftButton(
-                                    text = "Haptic",
-                                    icon = Icons.Rounded.Vibration,
-                                    onClick = onTestHaptic,
-                                    modifier = Modifier.weight(1f).testTag("btn_test_haptic"),
-                                )
-                                CodexSoftButton(
-                                    text = "Chime",
-                                    onClick = onTestChime,
-                                    modifier = Modifier.weight(1f).testTag("btn_test_chime"),
-                                )
-                            }
+                            CodexSoftButton(
+                                text = "Test haptic pulse",
+                                icon = Icons.Rounded.Vibration,
+                                onClick = onTestHaptic,
+                                modifier = Modifier.testTag("btn_test_haptic"),
+                            )
                         }
                     }
                 }
@@ -465,47 +561,111 @@ fun SettingsScreen(
                             }
 
                             CodexGroupedCard {
-                                Text("4-digit PIN lock", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = c.textPrimary)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Rounded.Fingerprint,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Biometric unlock",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.textPrimary,
+                                    )
+                                }
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    if (s.pinEnabled) {
-                                        "Protected with salted PBKDF2-SHA256 hashing on this phone."
+                                    text = BiometricHelper.statusMessage(biometricCapability),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.textSecondary,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                CodexLineRow(
+                                    title = "Fingerprint & face unlock",
+                                    subtitle = if (biometricCapability == BiometricCapability.READY) {
+                                        "Unlock Cashero with your fingerprint or face"
                                     } else {
-                                        "Protect local financial records with a 4-digit PIN and a 12-word recovery phrase."
+                                        "Requires enrolled device biometrics"
                                     },
+                                    trailingContent = {
+                                        Switch(
+                                            checked = s.biometricEnabled && biometricCapability == BiometricCapability.READY,
+                                            enabled = biometricCapability == BiometricCapability.READY,
+                                            onCheckedChange = onSetBiometricEnabled,
+                                            modifier = Modifier.testTag("switch_biometric_unlock"),
+                                        )
+                                    },
+                                )
+                                if (biometricCapability == BiometricCapability.READY) {
+                                    Spacer(Modifier.height(10.dp))
+                                    CodexSoftButton(
+                                        text = "Test biometric unlock",
+                                        icon = Icons.Rounded.Fingerprint,
+                                        onClick = {
+                                            BiometricHelper.showPrompt(
+                                                context = context,
+                                                title = "Verify biometrics",
+                                                subtitle = "Confirm fingerprint or face unlock works",
+                                                negativeButtonText = "Cancel",
+                                                onSuccess = {
+                                                    biometricTestStatus = "Fingerprint or face verified successfully."
+                                                },
+                                                onError = { msg ->
+                                                    biometricTestStatus = msg
+                                                },
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("btn_test_biometric"),
+                                    )
+                                }
+                                biometricTestStatus?.let { status ->
+                                    Spacer(Modifier.height(8.dp))
+                                    CodexHintBox(text = status)
+                                }
+                            }
+
+                            CodexGroupedCard {
+                                Text("Mandatory 4-digit PIN", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = c.textPrimary)
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Your PIN is required to protect your money data on every launch and is stored with salted PBKDF2-SHA256 hashing.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.textSecondary,
                                 )
                                 Spacer(Modifier.height(12.dp))
-                                if (s.pinEnabled) {
-                                    CodexLineRow(
-                                        title = "Biometric unlock",
-                                        subtitle = "Use fingerprint or face to unlock",
-                                        trailingContent = {
-                                            Switch(checked = s.biometricEnabled, onCheckedChange = onSetBiometricEnabled)
-                                        },
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text("Auto-lock after leaving app", style = MaterialTheme.typography.labelLarge, color = c.textSecondary)
-                                    Spacer(Modifier.height(8.dp))
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf(0 to "Now", 60 to "1 min", 300 to "5 min", -1 to "Off").forEach { (sec, label) ->
-                                            CodexPillChip(
-                                                text = label,
-                                                selected = s.autoLockTimeoutSeconds == sec,
-                                                onClick = { onSetAutoLockTimeout(sec) },
-                                            )
-                                        }
+                                Text("Auto-lock after leaving app", style = MaterialTheme.typography.labelLarge, color = c.textSecondary)
+                                Spacer(Modifier.height(8.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(0 to "Now", 60 to "1 min", 300 to "5 min", -1 to "Off").forEach { (sec, label) ->
+                                        CodexPillChip(
+                                            text = label,
+                                            selected = s.autoLockTimeoutSeconds == sec,
+                                            onClick = { onSetAutoLockTimeout(sec) },
+                                        )
                                     }
-                                    Spacer(Modifier.height(12.dp))
-                                    CodexDestructiveTextButton(
-                                        text = "Disable PIN lock",
-                                        onClick = onDisablePin,
-                                    )
-                                } else {
-                                    CodexPrimaryButton(
-                                        text = "Enable 4-digit PIN",
-                                        onClick = { showPinSetupDialog = true },
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                CodexSoftButton(
+                                    text = "Change 4-digit PIN",
+                                    icon = Icons.Rounded.Lock,
+                                    onClick = { showPinSetupDialog = true },
+                                    modifier = Modifier.testTag("btn_change_pin"),
+                                )
+                            }
+
+                            if (state.isEmailPasswordUser && !state.isGuest) {
+                                CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                                    CodexLineRow(
+                                        icon = Icons.Rounded.Password,
+                                        title = "Change account password",
+                                        subtitle = "Requires your current password",
+                                        badgeTone = CodexBadgeTone.LAVENDER,
+                                        showChevron = true,
+                                        onClick = { showChangePasswordDialog = true },
+                                        modifier = Modifier.testTag("security_change_password_btn"),
                                     )
                                 }
                             }
@@ -533,7 +693,7 @@ fun SettingsScreen(
                                 Text("Spreadsheet export (CSV)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = c.textPrimary)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "Expense rows only for Excel or Sheets. Use JSON above if you need a full restore.",
+                                    "Formula-safe expense rows for Excel or Sheets. Use JSON above if you need a full restore.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.textSecondary,
                                 )
@@ -652,7 +812,7 @@ fun SettingsScreen(
             onDismissRequest = { showPinSetupDialog = false },
             containerColor = c.card,
             shape = RoundedCornerShape(22.dp),
-            title = { Text(if (step == 0) "Set 4-digit PIN" else "Confirm 4-digit PIN", fontWeight = FontWeight.Bold, color = c.textPrimary) },
+            title = { Text(if (step == 0) "New 4-digit PIN" else "Confirm 4-digit PIN", fontWeight = FontWeight.Bold, color = c.textPrimary) },
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -706,6 +866,107 @@ fun SettingsScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { showPinSetupDialog = false }) { Text("Cancel", color = c.textSecondary) } },
+        )
+    }
+
+    if (showChangePasswordDialog && state.isEmailPasswordUser && !state.isGuest) {
+        var currentPw by remember { mutableStateOf("") }
+        var newPw by remember { mutableStateOf("") }
+        var confirmPw by remember { mutableStateOf("") }
+        var showPw by remember { mutableStateOf(false) }
+        var isSubmitting by remember { mutableStateOf(false) }
+        var errorText by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!isSubmitting) showChangePasswordDialog = false
+            },
+            containerColor = c.card,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Change password", fontWeight = FontWeight.Bold, color = c.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Re-enter your current password to verify your identity, then choose a new password of at least 8 characters.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                    OutlinedTextField(
+                        value = currentPw,
+                        onValueChange = { currentPw = it; errorText = null },
+                        label = { Text("Current password") },
+                        singleLine = true,
+                        visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPw = !showPw }) {
+                                Icon(
+                                    if (showPw) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPw) "Hide passwords" else "Show passwords",
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("pw_current_input"),
+                    )
+                    OutlinedTextField(
+                        value = newPw,
+                        onValueChange = { newPw = it; errorText = null },
+                        label = { Text("New password") },
+                        singleLine = true,
+                        visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth().testTag("pw_new_input"),
+                    )
+                    OutlinedTextField(
+                        value = confirmPw,
+                        onValueChange = { confirmPw = it; errorText = null },
+                        label = { Text("Confirm new password") },
+                        singleLine = true,
+                        visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth().testTag("pw_confirm_input"),
+                    )
+                    errorText?.let { msg ->
+                        CodexHintBox(text = msg, isWarning = true)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isSubmitting,
+                    onClick = {
+                        isSubmitting = true
+                        errorText = null
+                        scope.launch {
+                            val err = onChangePassword(currentPw, newPw, confirmPw)
+                            isSubmitting = false
+                            if (err == null) {
+                                currentPw = ""
+                                newPw = ""
+                                confirmPw = ""
+                                showChangePasswordDialog = false
+                            } else {
+                                errorText = err.message
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("pw_submit_btn"),
+                ) {
+                    Text(
+                        if (isSubmitting) "Updating..." else "Update password",
+                        color = c.accent,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSubmitting,
+                    onClick = { showChangePasswordDialog = false },
+                ) {
+                    Text("Cancel", color = c.textSecondary)
+                }
+            },
         )
     }
 }

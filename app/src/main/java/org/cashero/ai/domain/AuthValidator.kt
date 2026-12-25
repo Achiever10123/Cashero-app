@@ -72,4 +72,33 @@ object AuthValidator {
             null
         }
     }
+
+    fun validateChangePassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+    ): String? {
+        if (currentPassword.isEmpty()) {
+            return "Enter your current password."
+        }
+        if (currentPassword.length > MAX_PASSWORD_LENGTH) {
+            return "Current password is too long."
+        }
+        if (newPassword.length < MIN_PASSWORD_LENGTH) {
+            return "New password must be at least $MIN_PASSWORD_LENGTH characters."
+        }
+        if (newPassword.length > MAX_PASSWORD_LENGTH) {
+            return "New password must be $MAX_PASSWORD_LENGTH characters or fewer."
+        }
+        if (newPassword.any { it.isWhitespace() }) {
+            return "New password cannot contain spaces."
+        }
+        if (newPassword == currentPassword) {
+            return "New password must be different from your current password."
+        }
+        if (newPassword != confirmPassword) {
+            return "New passwords do not match."
+        }
+        return null
+    }
 }

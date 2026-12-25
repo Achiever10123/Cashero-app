@@ -27,6 +27,9 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +90,7 @@ fun DashboardScreen(
     onTogglePrivacy: () -> Unit = {},
     onOpenBudgets: () -> Unit = {},
     onOpenPayouts: () -> Unit = {},
+    onDismissHomeGuide: () -> Unit = {},
 ) {
     val currency = state.settings.currency
     val hidden = LocalPrivacyMode.current
@@ -123,6 +127,111 @@ fun DashboardScreen(
     var showMonthPicker by remember { mutableStateOf(false) }
     var pendingSettleSplit by remember { mutableStateOf<Expense?>(null) }
     var showQuoteCard by remember { mutableStateOf(false) }
+    var guideSnoozedThisSession by remember { mutableStateOf(false) }
+    var manualGuideOpen by remember { mutableStateOf(false) }
+
+    val shouldShowGuideModal = manualGuideOpen ||
+        (!hasAnyWorkspaceRecords && !state.settings.homeGuideDismissed && !guideSnoozedThisSession)
+
+    if (shouldShowGuideModal) {
+        AlertDialog(
+            onDismissRequest = {
+                manualGuideOpen = false
+                guideSnoozedThisSession = true
+            },
+            containerColor = CasheroTheme.colors.card,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CodexTag(
+                        text = if (state.isGuest) "Guest quick guide" else "Welcome guide",
+                        tint = CasheroTheme.colors.accent,
+                    )
+                    Text(
+                        text = "Get started with Cashero",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = CasheroTheme.colors.textPrimary,
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "You have not added any income or expenses yet. Follow these three quick steps to see your live cash flow.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CasheroTheme.colors.textSecondary,
+                    )
+                    CodexGroupedCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                        CodexLineRow(
+                            icon = Icons.Rounded.Add,
+                            title = "1. Log an expense",
+                            subtitle = "Track what you spent today",
+                            badgeTone = CodexBadgeTone.PEACH,
+                            showChevron = true,
+                            showDividerBelow = true,
+                            onClick = {
+                                manualGuideOpen = false
+                                guideSnoozedThisSession = true
+                                onOpenQuickAdd()
+                            },
+                            modifier = Modifier.testTag("guide_add_expense_btn"),
+                        )
+                        CodexLineRow(
+                            icon = Icons.Rounded.AccountBalance,
+                            title = "2. Set monthly income",
+                            subtitle = "Add your salary or payout",
+                            badgeTone = CodexBadgeTone.MINT,
+                            showChevron = true,
+                            showDividerBelow = true,
+                            onClick = {
+                                manualGuideOpen = false
+                                guideSnoozedThisSession = true
+                                onOpenPayouts()
+                            },
+                            modifier = Modifier.testTag("guide_add_payout_btn"),
+                        )
+                        CodexLineRow(
+                            icon = Icons.Rounded.NotificationsActive,
+                            title = "3. Set a budget cap",
+                            subtitle = "Get alerts before overspending",
+                            badgeTone = CodexBadgeTone.LAVENDER,
+                            showChevron = true,
+                            onClick = {
+                                manualGuideOpen = false
+                                guideSnoozedThisSession = true
+                                onOpenBudgets()
+                            },
+                            modifier = Modifier.testTag("guide_set_budget_btn"),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        manualGuideOpen = false
+                        guideSnoozedThisSession = true
+                    },
+                    modifier = Modifier.testTag("guide_got_it_btn"),
+                ) {
+                    Text("Got it", color = CasheroTheme.colors.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        manualGuideOpen = false
+                        guideSnoozedThisSession = true
+                        onDismissHomeGuide()
+                    },
+                    modifier = Modifier.testTag("guide_dont_show_btn"),
+                ) {
+                    Text("Don't show again", color = CasheroTheme.colors.textSecondary)
+                }
+            },
+        )
+    }
 
     if (showMonthPicker) {
         CodexMonthYearPickerDialog(
@@ -225,6 +334,12 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    CodexSoftButton(
+                        text = "View quick start guide",
+                        icon = Icons.Rounded.AutoAwesome,
+                        onClick = { manualGuideOpen = true },
+                        modifier = Modifier.testTag("home_open_guide_btn"),
+                    )
                 }
             }
             return@LazyColumn

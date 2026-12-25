@@ -18,11 +18,13 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.auth.userProfileChangeRequest
@@ -152,6 +154,66 @@ object AuthService {
             null
         } catch (e: Exception) {
             Log.w(TAG, "Password reset failed: ${e::class.java.simpleName}")
+            mapEmailAuthError(e, isSignUp = false)
+        }
+    }
+
+    fun isEmailPasswordUser(user: FirebaseUser?): Boolean {
+        if (user == null) return false
+        return user.providerData.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
+    }
+
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+    ): AuthErrorInfo? {
+        val user = Firebase.auth.currentUser
+            ?: return AuthErrorInfo(
+                title = "Not signed in",
+                message = "Sign in again to change your password.",
+                diagnosticDetails = "currentUser was null",
+            )
+        if (!isEmailPasswordUser(user)) {
+            return AuthErrorInfo(
+                title = "Not available",
+                message = "Password changes are only available for email and password accounts.",
+                diagnosticDetails = "Provider is not password",
+            )
+        }
+        val email = user.email?.takeIf { it.isNotBlank() }
+            ?: return AuthErrorInfo(
+                title = "Account email missing",
+                message = "Unable to verify your email address for password change.",
+                diagnosticDetails = "user.email was empty",
+            )
+        val validationError = AuthValidator.validateChangePassword(
+            currentPassword = currentPassword,
+            newPassword = newPassword,
+            confirmPassword = confirmPassword,
+        )
+        if (validationError != null) {
+            return AuthErrorInfo(
+                title = "Check your passwords",
+                message = validationError,
+                diagnosticDetails = "Client validation failed",
+            )
+        }
+        return try {
+            val credential = EmailAuthProvider.getCredential(email, currentPassword)
+            user.reauthenticate(credential).await()
+            user.updatePassword(newPassword).await()
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            AuthErrorInfo(
+                title = "Current password incorrect",
+                message = "Your current password did not match. Please try again.",
+                diagnosticDetails = "Reauthentication rejected",
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Password change failed: ${e::class.java.simpleName}")
             mapEmailAuthError(e, isSignUp = false)
         }
     }

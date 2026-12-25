@@ -17,20 +17,23 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.launch
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import org.cashero.ai.data.AuthService
 import org.cashero.ai.data.CloudSyncRepository
+import org.cashero.ai.data.GUEST_USER_ID
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.configureAppCheck
 import org.cashero.ai.domain.LegalDocuments
 import org.cashero.ai.ui.CasheroViewModel
 import org.cashero.ai.ui.MainAppScaffold
 import org.cashero.ai.ui.screens.AuthScreen
+import org.cashero.ai.ui.screens.PinSetupScreen
+import org.cashero.ai.ui.screens.RecoveryPhraseOverlay
 import org.cashero.ai.ui.screens.TermsAcceptanceScreen
 import org.cashero.ai.ui.theme.CasheroTheme
 
@@ -63,6 +66,8 @@ class MainActivity : FragmentActivity() {
             val launchAction by launchActionFlow.collectAsStateWithLifecycle()
             var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
             var showSignInOverlay by remember { mutableStateOf(false) }
+            var pendingMandatoryPhrase by remember { mutableStateOf<List<String>?>(null) }
+            var unlockedForNewPinSession by remember { mutableStateOf(false) }
 
             DisposableEffect(Unit) {
                 val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -95,6 +100,7 @@ class MainActivity : FragmentActivity() {
                         ?: if (isGuest) "Guest (Local)" else null
                     val needsTermsAcceptance = !settings.termsAccepted ||
                         settings.termsAcceptedVersion != LegalDocuments.CURRENT_TERMS_VERSION
+                    val needsMandatoryPin = !settings.pinEnabled || settings.pinHash.isBlank()
 
                     if ((user == null && !guestMode) || (user == null && showSignInOverlay)) {
                         activeViewModel = null
@@ -126,8 +132,28 @@ class MainActivity : FragmentActivity() {
                                 }
                             },
                         )
+                    } else if (pendingMandatoryPhrase != null) {
+                        activeViewModel = null
+                        RecoveryPhraseOverlay(
+                            words = pendingMandatoryPhrase.orEmpty(),
+                            onConfirmed = {
+                                pendingMandatoryPhrase = null
+                                unlockedForNewPinSession = true
+                            },
+                        )
+                    } else if (needsMandatoryPin) {
+                        activeViewModel = null
+                        PinSetupScreen(
+                            onPinCreated = { hash, salt, phrase, phraseHash, enableBio ->
+                                app.preferences.savePin(hash, salt, phraseHash)
+                                app.preferences.updateBiometricEnabled(enableBio)
+                                pendingMandatoryPhrase = phrase
+                            },
+                        )
                     } else {
-                        val uid = user?.uid ?: "local_guest"
+                        val uid = user?.uid ?: GUEST_USER_ID
+                        val isEmailPassword = AuthService.isEmailPasswordUser(user)
+                        val photoUrl = user?.photoUrl?.toString()
                         key(uid) {
                             val vm: CasheroViewModel = viewModel(
                                 key = uid,
@@ -138,7 +164,10 @@ class MainActivity : FragmentActivity() {
                                     userId = uid,
                                     userDisplayName = displayName,
                                     userEmail = user?.email,
+                                    userPhotoUrl = photoUrl,
+                                    isEmailPasswordUser = isEmailPassword,
                                     isGuest = isGuest,
+                                    startUnlocked = unlockedForNewPinSession,
                                     cloudSync = cloudSync,
                                     geminiAi = geminiAi,
                                 )

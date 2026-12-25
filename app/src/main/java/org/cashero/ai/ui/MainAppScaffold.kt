@@ -158,7 +158,7 @@ private val NAV_TABS = listOf(
     NavTab("Home", Icons.Rounded.Home, "nav_home"),
     NavTab("History", Icons.Rounded.History, "nav_history"),
     NavTab("Insights", Icons.Rounded.Insights, "nav_insights"),
-    NavTab("Ask Intel", Icons.Rounded.AutoAwesome, "nav_intel"),
+    NavTab("Ask AI", Icons.Rounded.AutoAwesome, "nav_intel"),
     NavTab("More", Icons.Rounded.GridView, "nav_more"),
 )
 
@@ -384,7 +384,7 @@ fun MainAppScaffold(
         0 -> "Dashboard"
         1 -> "History"
         2 -> "Insights"
-        3 -> "Ask Intel"
+        3 -> "Ask AI"
         else -> "More"
     }
 
@@ -487,44 +487,17 @@ fun MainAppScaffold(
                                             }
                                         }
                                     }
-                                    val initials = remember(state.userDisplayName, state.isGuest) {
-                                        if (state.isGuest) "" else {
-                                            state.userDisplayName
-                                                .trim()
-                                                .split(Regex("\\s+"))
-                                                .filter { it.isNotBlank() }
-                                                .take(2)
-                                                .joinToString("") { it.first().uppercase() }
-                                                .take(2)
-                                        }
-                                    }
                                     IconButton(
                                         onClick = { activeSubDest = SubDestination.SETTINGS },
                                         modifier = Modifier.testTag("header_profile_btn"),
                                     ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = CasheroTheme.colors.cardHigh,
-                                            modifier = Modifier.size(40.dp),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                if (initials.isNotEmpty()) {
-                                                    Text(
-                                                        text = initials,
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = CasheroTheme.colors.accent,
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        Icons.Rounded.Person,
-                                                        contentDescription = "Profile and settings",
-                                                        tint = CasheroTheme.colors.accent,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        org.cashero.ai.ui.components.UserAvatarCircle(
+                                            bitmap = state.avatarBitmap,
+                                            displayName = state.userDisplayName,
+                                            isGuest = state.isGuest,
+                                            size = 40.dp,
+                                            contentDescription = "Profile and settings",
+                                        )
                                     }
                                 } else {
                                     IconButton(
@@ -701,14 +674,10 @@ fun MainAppScaffold(
                                         onExitDemo = { viewModel.exitDemoMode() },
                                         onResetDemo = { viewModel.resetDemoData() },
                                         onSetupPin = { viewModel.setupPin(it) },
-                                        onDisablePin = { viewModel.disablePin() },
                                         onSetBiometricEnabled = { viewModel.setBiometricEnabled(it) },
                                         onSetHideBalances = { viewModel.setHideBalances(it) },
-                                        onSetSoundEffects = { viewModel.setSoundEffects(it) },
                                         onSetHapticFeedback = { viewModel.setHapticFeedback(it) },
-                                        onTestSound = { viewModel.previewSound() },
                                         onTestHaptic = { viewModel.previewHaptic() },
-                                        onTestChime = { viewModel.previewChime() },
                                         onSetAutoLockTimeout = { viewModel.setAutoLockTimeout(it) },
                                         onSaveBusinessDetails = { n, e, a, p -> viewModel.updateBusinessDetails(n, e, a, p) },
                                         onExportBackupJson = { guardExport { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") } },
@@ -721,6 +690,11 @@ fun MainAppScaffold(
                                             }
                                         },
                                         onRequestSignIn = onRequestSignIn,
+                                        onSaveCustomAvatar = { viewModel.saveCustomAvatar(it) },
+                                        onRemoveCustomAvatar = { viewModel.removeCustomAvatar() },
+                                        onChangePassword = { currPw, newPw, confPw ->
+                                            viewModel.changePassword(currPw, newPw, confPw)
+                                        },
                                         isCheckingUpdates = isCheckingUpdates,
                                         updateStatusMessage = updateStatusMessage,
                                         onSetAutoUpdateEnabled = { viewModel.setAutoUpdateEnabled(it) },
@@ -775,6 +749,7 @@ fun MainAppScaffold(
                                             onTogglePrivacy = { viewModel.toggleHideBalances() },
                                             onOpenBudgets = { activeSubDest = SubDestination.BUDGET_ALERTS },
                                             onOpenPayouts = { activeSubDest = SubDestination.PAYOUTS },
+                                            onDismissHomeGuide = { viewModel.setHomeGuideDismissed(true) },
                                         )
                                         1 -> HistoryScreen(
                                             state = state,
