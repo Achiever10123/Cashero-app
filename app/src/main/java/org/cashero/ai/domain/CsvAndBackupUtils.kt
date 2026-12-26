@@ -2,6 +2,21 @@ package org.cashero.ai.domain
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import kotlin.math.abs
 
@@ -257,6 +272,7 @@ object CsvAndBackupUtils {
     fun exportBackupJson(workspace: WorkspaceData, settings: UserSettings): String {
         val backup = CasheroBackup(
             version = 2,
+            moneySchemaVersion = 1,
             currency = settings.currency,
             profile = settings.profile,
             monthlyBudgetMinor = settings.monthlyBudgetMinor,
@@ -275,44 +291,426 @@ object CsvAndBackupUtils {
             includeExpectedTaxIncome = settings.includeExpectedTaxIncome,
             emergencyFundMonthlyTargetMinor = settings.emergencyFundMonthlyTargetMinor,
             categoryBudgets = settings.categoryBudgets,
+            budgetAlertThresholdPct = settings.budgetAlertThresholdPct,
+            debtStrategy = settings.debtStrategy,
+            debtExtraMonthlyMinor = settings.debtExtraPaymentMinor,
+            businessProfile = BusinessProfile(
+                name = settings.businessName,
+                email = settings.businessEmail,
+                address = settings.businessAddress,
+                paymentDetails = settings.paymentDetails,
+            ),
             debts = workspace.debts,
         )
-        return json.encodeToString(backup)
+        val base = json.encodeToJsonElement(CasheroBackup.serializer(), backup).jsonObject
+        val merged = buildJsonObject {
+            base.forEach { (k, v) -> put(k, v) }
+            put("theme", settings.theme)
+            put("hapticEnabled", settings.hapticFeedbackEnabled)
+            put("soundEnabled", false)
+            put(
+                "monthlyBudget",
+                settings.monthlyBudgetMinor?.let { minor ->
+                    JsonPrimitive(minor.toDouble() / pow10(SupportedCurrency.fromCode(settings.currency).fractionDigits))
+                } ?: JsonNull,
+            )
+            put("aiConversation", buildJsonArray {})
+        }
+        return json.encodeToString(JsonObject.serializer(), merged)
     }
 
+    /**
+     * Parses both Android Cashero backups and Cashero Web App JSON backups.
+     * Supports numeric or string IDs (e.g. `1797603430494`), `moneySchemaVersion` or `version`,
+     * major-unit `amount` fallback when `amountMinor` is absent, nullable fields, and `businessProfile`.
+     */
     fun parseBackupJson(raw: String): Result<CasheroBackup> = runCatching {
         require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
             "Backup file is too large (max 10 MB)."
         }
-        val decoded = json.decodeFromString<CasheroBackup>(raw)
-        require(decoded.expenses.size <= MAX_RECORDS_PER_COLLECTION) { "Too many expenses in backup." }
-        require(decoded.payouts.size <= MAX_RECORDS_PER_COLLECTION) { "Too many payouts in backup." }
-        require(decoded.goals.size <= MAX_RECORDS_PER_COLLECTION) { "Too many goals in backup." }
-        require(decoded.debts.size <= MAX_RECORDS_PER_COLLECTION) { "Too many debts in backup." }
-        require(decoded.recurring.size <= MAX_RECORDS_PER_COLLECTION) { "Too many recurring rules in backup." }
-        require(decoded.clients.size <= MAX_RECORDS_PER_COLLECTION) { "Too many clients in backup." }
-        require(decoded.invoices.size <= MAX_RECORDS_PER_COLLECTION) { "Too many invoices in backup." }
-        require(decoded.incomeStreams.size <= MAX_RECORDS_PER_COLLECTION) { "Too many income streams in backup." }
-        require(decoded.incomeRecords.size <= MAX_RECORDS_PER_COLLECTION) { "Too many income records in backup." }
-        require(decoded.projects.size <= MAX_RECORDS_PER_COLLECTION) { "Too many projects in backup." }
-        require(decoded.fundTransactions.size <= MAX_RECORDS_PER_COLLECTION) { "Too many fund entries in backup." }
-        require(decoded.expenses.all { it.amountMinor in 0L..MAX_MONEY_MINOR }) {
-            "Backup contains an invalid expense amount."
+        val root = json.parseToJsonElement(raw) as? JsonObject
+            ?: throw IllegalArgumentException("Backup JSON must be an object.")
+
+        val currency = root.str("currency").trim().uppercase().take(8).ifBlank { "USD" }
+        val profileRaw = root.str("profile").trim().lowercase()
+        val profile = if (profileRaw == "freelancer") "freelancer" else "personal"
+        val schemaVersion = root.intOrNull("moneySchemaVersion") ?: root.intOrNull("version") ?: 1
+        val version = root.intOrNull("version") ?: schemaVersion
+
+        val monthlyBudgetMinor = root.minorOrNull("monthlyBudgetMinor", "monthlyBudget", currency)
+        if (monthlyBudgetMinor != null) {
+            require(monthlyBudgetMinor in 0L..MAX_MONEY_MINOR) {
+                "Backup contains an invalid monthly budget."
+            }
         }
-        require(decoded.payouts.all { it.amountMinor in 0L..MAX_MONEY_MINOR }) {
-            "Backup contains an invalid payout amount."
+
+        val expensesArr = root.array("expenses")
+        require(expensesArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many expenses in backup." }
+        val expenses = expensesArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid expense entry at index $idx.")
+            val expCurr = obj.str("currency").trim().uppercase().take(8).ifBlank { currency }
+            val amountMinor = obj.requireNonNegMinor("amountMinor", "amount", expCurr, "expense")
+            val rawDate = obj.str("date").trim()
+            val safeDate = if (MoneyUtils.isValidIsoDate(rawDate)) rawDate else MoneyUtils.todayIso()
+            Expense(
+                id = obj.idStr("id") ?: "exp-$idx-${FinanceEngine.newId()}",
+                amountMinor = amountMinor,
+                currency = expCurr,
+                category = obj.str("category").trim().take(80).ifBlank { ExpenseCategory.OTHER.label },
+                date = safeDate,
+                note = obj.str("note").take(500),
+                tags = obj.strList("tags").take(20),
+                recurringId = obj.nullableIdStr("recurringId"),
+                incomeStreamId = obj.nullableIdStr("incomeStreamId"),
+                projectId = obj.nullableIdStr("projectId"),
+                excludedFromSpending = obj.boolOrNull("excludedFromSpending") ?: false,
+                wallet = obj.str("wallet").trim().take(40).ifBlank { "Cash" },
+                splitParticipants = obj.str("splitParticipants").take(200),
+                splitOwedMinor = obj.minorOrZero("splitOwedMinor", "splitOwed", expCurr),
+                splitSettled = obj.boolOrNull("splitSettled") ?: false,
+                demo = obj.boolOrNull("demo") ?: false,
+            )
         }
-        require(decoded.incomeRecords.all { it.amountMinor in 0L..MAX_MONEY_MINOR }) {
-            "Backup contains an invalid income amount."
+
+        val payoutsArr = root.array("payouts")
+        require(payoutsArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many payouts in backup." }
+        val payouts = payoutsArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid payout entry at index $idx.")
+            val payCurr = obj.str("currency").trim().uppercase().take(8).ifBlank { currency }
+            val amountMinor = obj.requireNonNegMinor("amountMinor", "amount", payCurr, "payout")
+            val year = (obj.intOrNull("year") ?: LocalDate.now().year).coerceIn(1970, 2200)
+            val month = (obj.intOrNull("month") ?: 0).coerceIn(0, 11)
+            Payout(
+                id = obj.idStr("id") ?: "pay-$idx-${FinanceEngine.newId()}",
+                year = year,
+                month = month,
+                amountMinor = amountMinor,
+                currency = payCurr,
+                note = obj.str("note").take(500),
+                demo = obj.boolOrNull("demo") ?: false,
+            )
         }
-        require(decoded.taxReserveRate in 0.0..100.0) { "Backup contains an invalid tax reserve rate." }
-        decoded.copy(
-            currency = decoded.currency.trim().uppercase().take(8).ifBlank { "USD" },
-            profile = if (decoded.profile == "freelancer") "freelancer" else "personal",
-            taxPaidMinor = decoded.taxPaidMinor.coerceIn(0L, MAX_MONEY_MINOR),
-            emergencyFundMonthlyTargetMinor = decoded.emergencyFundMonthlyTargetMinor.coerceIn(0L, MAX_MONEY_MINOR),
-            monthlyBudgetMinor = decoded.monthlyBudgetMinor?.coerceIn(0L, MAX_MONEY_MINOR),
+
+        val goalsArr = root.array("goals")
+        require(goalsArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many goals in backup." }
+        val goals = goalsArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid goal entry at index $idx.")
+            val targetMinor = obj.requireNonNegMinor("targetMinor", "target", currency, "goal target")
+            val savedMinor = obj.requireNonNegMinor("savedMinor", "saved", currency, "goal saved")
+            SavingsGoal(
+                id = obj.idStr("id") ?: "goal-$idx-${FinanceEngine.newId()}",
+                name = obj.str("name").trim().take(120).ifBlank { "Goal" },
+                targetMinor = targetMinor,
+                savedMinor = savedMinor,
+                deadline = obj.str("deadline").trim().take(20),
+                incomeStreamId = obj.nullableIdStr("incomeStreamId"),
+            )
+        }
+
+        val debtsArr = root.array("debts")
+        require(debtsArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many debts in backup." }
+        val debts = debtsArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid debt entry at index $idx.")
+            val balMinor = obj.minorOrZero("balanceMinor", "balance", currency)
+            val origMinor = obj.minorOrNull("originalBalanceMinor", "originalBalance", currency) ?: balMinor
+            require(origMinor in 0L..MAX_MONEY_MINOR && balMinor in 0L..MAX_MONEY_MINOR) {
+                "Backup contains an invalid debt balance."
+            }
+            val minPayMinor = obj.minorOrZero("minimumPaymentMinor", "minimumPayment", currency)
+            DebtAccount(
+                id = obj.idStr("id") ?: "debt-$idx-${FinanceEngine.newId()}",
+                name = obj.str("name").trim().take(120).ifBlank { "Debt" },
+                category = obj.str("category").trim().take(60).ifBlank { "Credit Card" },
+                originalBalanceMinor = origMinor,
+                balanceMinor = balMinor,
+                aprPercent = (obj.doubleOrNull("aprPercent") ?: obj.doubleOrNull("apr") ?: 0.0).coerceIn(0.0, 200.0),
+                minimumPaymentMinor = minPayMinor.coerceIn(0L, MAX_MONEY_MINOR),
+                dueDayOfMonth = (obj.intOrNull("dueDayOfMonth") ?: obj.intOrNull("dueDay") ?: 1).coerceIn(1, 31),
+                note = obj.str("note").take(500),
+            )
+        }
+
+        val recurringArr = root.array("recurring")
+        require(recurringArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many recurring rules in backup." }
+        val recurring = recurringArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid recurring entry at index $idx.")
+            val recCurr = obj.str("currency").trim().uppercase().take(8).ifBlank { currency }
+            val amountMinor = obj.requireNonNegMinor("amountMinor", "amount", recCurr, "recurring")
+            RecurringRule(
+                id = obj.idStr("id") ?: "rec-$idx-${FinanceEngine.newId()}",
+                name = obj.str("name").trim().take(120).ifBlank { "Recurring" },
+                amountMinor = amountMinor,
+                currency = recCurr,
+                category = obj.str("category").trim().take(80).ifBlank { ExpenseCategory.OTHER.label },
+                frequency = obj.str("frequency").trim().lowercase().take(20).ifBlank { "monthly" },
+                dayOfMonth = (obj.intOrNull("dayOfMonth") ?: obj.intOrNull("day") ?: 1).coerceIn(1, 31),
+                lastLoggedMonthKey = obj.nullableStr("lastLoggedMonthKey")?.take(16),
+            )
+        }
+
+        val clientsArr = root.array("clients")
+        require(clientsArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many clients in backup." }
+        val clients = clientsArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid client entry at index $idx.")
+            Client(
+                id = obj.idStr("id") ?: "cli-$idx-${FinanceEngine.newId()}",
+                name = obj.str("name").trim().take(120).ifBlank { "Client" },
+                email = obj.str("email").trim().take(200),
+                defaultCurrency = obj.str("defaultCurrency").trim().uppercase().take(8).ifBlank { currency },
+            )
+        }
+
+        val incomeStreamsArr = root.array("incomeStreams")
+        require(incomeStreamsArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many income streams in backup." }
+        val incomeStreams = incomeStreamsArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid income stream at index $idx.")
+            IncomeStream(
+                id = obj.idStr("id") ?: "str-$idx-${FinanceEngine.newId()}",
+                name = obj.str("name").trim().take(120).ifBlank { "Stream" },
+                type = obj.str("type").trim().take(40).ifBlank { "Contract" },
+            )
+        }
+
+        val projectsArr = root.array("projects")
+        require(projectsArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many projects in backup." }
+        val projects = projectsArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid project at index $idx.")
+            Project(
+                id = obj.idStr("id") ?: "prj-$idx-${FinanceEngine.newId()}",
+                name = obj.str("name").trim().take(120).ifBlank { "Project" },
+                clientId = obj.nullableIdStr("clientId"),
+                archived = obj.boolOrNull("archived") ?: false,
+            )
+        }
+
+        val incomeRecordsArr = root.array("incomeRecords")
+        require(incomeRecordsArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many income records in backup." }
+        val incomeRecords = incomeRecordsArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid income entry at index $idx.")
+            parseIncomeRecord(obj, currency, idx)
+        }
+
+        val invoicesArr = root.array("invoices")
+        require(invoicesArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many invoices in backup." }
+        val invoices = invoicesArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid invoice at index $idx.")
+            val invCurr = obj.str("currency").trim().uppercase().take(8).ifBlank { currency }
+            val lineItems = obj.array("lineItems").mapNotNull { itemEl ->
+                val itemObj = itemEl as? JsonObject ?: return@mapNotNull null
+                InvoiceLineItem(
+                    description = itemObj.str("description").take(200),
+                    amountMinor = itemObj.minorOrZero("amountMinor", "amount", invCurr).coerceIn(0L, MAX_MONEY_MINOR),
+                )
+            }
+            val payments = obj.array("payments").mapIndexedNotNull { pIdx, pEl ->
+                val pObj = pEl as? JsonObject ?: return@mapIndexedNotNull null
+                parseIncomeRecord(pObj, invCurr, pIdx)
+            }
+            val issuedRaw = obj.str("issuedDate").trim()
+            val dueRaw = obj.str("dueDate").trim()
+            Invoice(
+                id = obj.idStr("id") ?: "inv-$idx-${FinanceEngine.newId()}",
+                clientId = obj.idStr("clientId") ?: "",
+                projectId = obj.nullableIdStr("projectId"),
+                incomeStreamId = obj.nullableIdStr("incomeStreamId"),
+                issuedDate = if (MoneyUtils.isValidIsoDate(issuedRaw)) issuedRaw else MoneyUtils.todayIso(),
+                dueDate = if (MoneyUtils.isValidIsoDate(dueRaw)) dueRaw else MoneyUtils.todayIso(),
+                currency = invCurr,
+                baseExchangeRate = (obj.doubleOrNull("baseExchangeRate") ?: 1.0).coerceIn(0.000001, 1_000_000.0),
+                status = obj.str("status").trim().lowercase().take(20).ifBlank { "sent" },
+                lineItems = lineItems,
+                discountMinor = obj.minorOrZero("discountMinor", "discount", invCurr).coerceIn(0L, MAX_MONEY_MINOR),
+                taxRate = (obj.doubleOrNull("taxRate") ?: 0.0).coerceIn(0.0, 100.0),
+                payments = payments,
+            )
+        }
+
+        val fundArr = root.array("fundTransactions")
+        require(fundArr.size <= MAX_RECORDS_PER_COLLECTION) { "Too many fund entries in backup." }
+        val fundTransactions = fundArr.mapIndexed { idx, el ->
+            val obj = el as? JsonObject ?: throw IllegalArgumentException("Invalid fund entry at index $idx.")
+            val amountMinor = obj.requireNonNegMinor("amountMinor", "amount", currency, "fund entry")
+            val rawDate = obj.str("date").trim()
+            FundTransaction(
+                id = obj.idStr("id") ?: "fund-$idx-${FinanceEngine.newId()}",
+                type = if (obj.str("type").trim().lowercase() == "withdrawal") "withdrawal" else "contribution",
+                amountMinor = amountMinor,
+                date = if (MoneyUtils.isValidIsoDate(rawDate)) rawDate else MoneyUtils.todayIso(),
+                note = obj.str("note").take(300),
+            )
+        }
+
+        val categoryBudgets = buildMap<String, Long> {
+            val cbObj = root["categoryBudgets"] as? JsonObject
+            cbObj?.forEach { (k, v) ->
+                val cleanKey = k.trim().take(80)
+                if (cleanKey.isNotEmpty() && v is JsonPrimitive && !v.isString && v !is JsonNull) {
+                    val rawVal = v.longOrNull ?: v.doubleOrNull?.let { doubleToMinor(it, currency) }
+                    if (rawVal != null && rawVal in 0L..MAX_MONEY_MINOR) {
+                        put(cleanKey, rawVal)
+                    }
+                }
+            }
+        }
+
+        val bpObj = root["businessProfile"] as? JsonObject
+        val businessProfile = BusinessProfile(
+            name = bpObj?.str("name")?.trim()?.take(120).orEmpty(),
+            email = bpObj?.str("email")?.trim()?.take(200).orEmpty(),
+            address = bpObj?.str("address")?.trim()?.take(250).orEmpty(),
+            paymentDetails = bpObj?.str("paymentDetails")?.trim()?.take(300).orEmpty(),
         )
+
+        val taxReserveRate = root.doubleOrNull("taxReserveRate") ?: 0.0
+        require(taxReserveRate in 0.0..100.0) { "Backup contains an invalid tax reserve rate." }
+
+        CasheroBackup(
+            version = version,
+            moneySchemaVersion = schemaVersion,
+            currency = currency,
+            profile = profile,
+            monthlyBudgetMinor = monthlyBudgetMinor,
+            expenses = expenses,
+            payouts = payouts,
+            goals = goals,
+            recurring = recurring,
+            clients = clients,
+            invoices = invoices,
+            incomeStreams = incomeStreams,
+            incomeRecords = incomeRecords,
+            projects = projects,
+            fundTransactions = fundTransactions,
+            taxReserveRate = taxReserveRate,
+            taxPaidMinor = root.minorOrZero("taxPaidMinor", "taxPaid", currency).coerceIn(0L, MAX_MONEY_MINOR),
+            includeExpectedTaxIncome = root.boolOrNull("includeExpectedTaxIncome") ?: false,
+            emergencyFundMonthlyTargetMinor = root.minorOrZero("emergencyFundMonthlyTargetMinor", "emergencyFundMonthlyTarget", currency).coerceIn(0L, MAX_MONEY_MINOR),
+            categoryBudgets = categoryBudgets,
+            budgetAlertThresholdPct = (root.intOrNull("budgetAlertThresholdPct") ?: 80).coerceIn(50, 100),
+            debtStrategy = if (root.str("debtStrategy").trim().equals("avalanche", ignoreCase = true)) "avalanche" else "snowball",
+            debtExtraMonthlyMinor = root.minorOrZero("debtExtraMonthlyMinor", "debtExtraMonthly", currency).coerceIn(0L, MAX_MONEY_MINOR),
+            businessProfile = businessProfile,
+            debts = debts,
+        )
+    }
+
+    private fun parseIncomeRecord(obj: JsonObject, defaultCurrency: String, idx: Int): IncomeRecord {
+        val incCurr = obj.str("currency").trim().uppercase().take(8).ifBlank { defaultCurrency }
+        val amountMinor = obj.requireNonNegMinor("amountMinor", "amount", incCurr, "income")
+        val baseCurr = obj.str("baseCurrency").trim().uppercase().take(8).ifBlank { defaultCurrency }
+        val baseMinor = obj.minorOrNull("baseAmountMinor", "baseAmount", baseCurr) ?: amountMinor
+        require(baseMinor in 0L..MAX_MONEY_MINOR) { "Backup contains an invalid base income amount." }
+        val rawDate = obj.str("date").trim()
+        return IncomeRecord(
+            id = obj.idStr("id") ?: "inc-$idx-${FinanceEngine.newId()}",
+            description = obj.str("description").ifBlank { obj.str("note") }.take(300),
+            amountMinor = amountMinor,
+            currency = incCurr,
+            date = if (MoneyUtils.isValidIsoDate(rawDate)) rawDate else MoneyUtils.todayIso(),
+            exchangeRate = (obj.doubleOrNull("exchangeRate") ?: 1.0).coerceIn(0.000001, 1_000_000.0),
+            baseAmountMinor = baseMinor,
+            baseCurrency = baseCurr,
+            projectId = obj.nullableIdStr("projectId"),
+            incomeStreamId = obj.nullableIdStr("incomeStreamId"),
+            invoiceId = obj.nullableIdStr("invoiceId"),
+            clientId = obj.nullableIdStr("clientId"),
+        )
+    }
+
+    private fun pow10(digits: Int): Double {
+        var result = 1.0
+        repeat(digits.coerceIn(0, 6)) { result *= 10.0 }
+        return result
+    }
+
+    private fun doubleToMinor(major: Double, currency: String): Long? {
+        if (!major.isFinite()) return null
+        val frac = SupportedCurrency.fromCode(currency).fractionDigits
+        return runCatching {
+            BigDecimal.valueOf(major)
+                .movePointRight(frac)
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact()
+        }.getOrNull()
+    }
+
+    private fun JsonObject.array(key: String): JsonArray =
+        (this[key] as? JsonArray) ?: JsonArray(emptyList())
+
+    private fun JsonObject.str(key: String): String {
+        val el = this[key] ?: return ""
+        return if (el is JsonPrimitive && el !is JsonNull) el.contentOrNull.orEmpty() else ""
+    }
+
+    private fun JsonObject.nullableStr(key: String): String? {
+        val el = this[key] ?: return null
+        if (el is JsonNull || el !is JsonPrimitive) return null
+        return el.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+
+    private fun JsonObject.idStr(key: String): String? {
+        val el = this[key] ?: return null
+        if (el is JsonNull || el !is JsonPrimitive) return null
+        return el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
+    }
+
+    private fun JsonObject.nullableIdStr(key: String): String? = idStr(key)
+
+    private fun JsonObject.intOrNull(key: String): Int? {
+        val el = this[key] as? JsonPrimitive ?: return null
+        if (el is JsonNull) return null
+        return el.longOrNull?.toInt() ?: el.doubleOrNull?.toInt()
+    }
+
+    private fun JsonObject.longOrNull(key: String): Long? {
+        val el = this[key] as? JsonPrimitive ?: return null
+        if (el is JsonNull) return null
+        return el.longOrNull ?: el.doubleOrNull?.toLong()
+    }
+
+    private fun JsonObject.doubleOrNull(key: String): Double? {
+        val el = this[key] as? JsonPrimitive ?: return null
+        if (el is JsonNull) return null
+        return el.doubleOrNull?.takeIf { it.isFinite() }
+    }
+
+    private fun JsonObject.boolOrNull(key: String): Boolean? {
+        val el = this[key] as? JsonPrimitive ?: return null
+        if (el is JsonNull) return null
+        return el.booleanOrNull
+    }
+
+    private fun JsonObject.strList(key: String): List<String> {
+        val arr = this[key] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.contentOrNull?.trim()?.take(60) }
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun JsonObject.minorOrNull(minorKey: String, majorKey: String, currency: String): Long? {
+        val minorEl = this[minorKey]
+        if (minorEl is JsonPrimitive && minorEl !is JsonNull) {
+            val v = minorEl.longOrNull ?: minorEl.doubleOrNull?.toLong()
+            if (v != null) return v
+        }
+        val majorEl = this[majorKey]
+        if (majorEl is JsonPrimitive && majorEl !is JsonNull) {
+            val d = majorEl.doubleOrNull ?: majorEl.contentOrNull?.toDoubleOrNull()
+            if (d != null) return doubleToMinor(d, currency)
+        }
+        return null
+    }
+
+    private fun JsonObject.minorOrZero(minorKey: String, majorKey: String, currency: String): Long =
+        minorOrNull(minorKey, majorKey, currency) ?: 0L
+
+    private fun JsonObject.requireNonNegMinor(
+        minorKey: String,
+        majorKey: String,
+        currency: String,
+        label: String,
+    ): Long {
+        val v = minorOrNull(minorKey, majorKey, currency) ?: 0L
+        require(v in 0L..MAX_MONEY_MINOR) { "Backup contains an invalid $label amount." }
+        return v
     }
 
     fun previewBackup(backup: CasheroBackup): BackupPreviewSummary = BackupPreviewSummary(

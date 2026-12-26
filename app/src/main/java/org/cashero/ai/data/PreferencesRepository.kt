@@ -112,7 +112,6 @@ class PreferencesRepository(private val context: Context) {
             hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
             pinHash = prefs[Keys.PIN_HASH] ?: "",
             pinSalt = prefs[Keys.PIN_SALT] ?: "",
-            recoveryPhraseHash = prefs[Keys.RECOVERY_PHRASE_HASH] ?: "",
             taxReserveRate = prefs[Keys.TAX_RESERVE_RATE] ?: 0.0,
             taxPaidMinor = prefs[Keys.TAX_PAID_MINOR] ?: 0L,
             includeExpectedTaxIncome = prefs[Keys.INCLUDE_EXPECTED_TAX] ?: false,
@@ -192,12 +191,12 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun savePin(hash: String, salt: String, recoveryHash: String) {
+    suspend fun savePin(hash: String, salt: String) {
         context.casheroDataStore.edit {
             it[Keys.PIN_ENABLED] = true
             it[Keys.PIN_HASH] = hash
             it[Keys.PIN_SALT] = salt
-            it[Keys.RECOVERY_PHRASE_HASH] = recoveryHash
+            it.remove(Keys.RECOVERY_PHRASE_HASH)
         }
     }
 
@@ -206,7 +205,7 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.PIN_ENABLED] = false
             it[Keys.PIN_HASH] = ""
             it[Keys.PIN_SALT] = ""
-            it[Keys.RECOVERY_PHRASE_HASH] = ""
+            it.remove(Keys.RECOVERY_PHRASE_HASH)
         }
     }
 
@@ -335,6 +334,9 @@ class PreferencesRepository(private val context: Context) {
         businessEmail: String = "",
         businessAddress: String = "",
         paymentDetails: String = "",
+        budgetAlertThresholdPct: Int? = null,
+        debtStrategy: String? = null,
+        debtExtraPaymentMinor: Long? = null,
     ) {
         context.casheroDataStore.edit {
             it[Keys.CURRENCY] = currency
@@ -355,6 +357,15 @@ class PreferencesRepository(private val context: Context) {
             if (businessEmail.isNotBlank()) it[Keys.BUSINESS_EMAIL] = businessEmail
             if (businessAddress.isNotBlank()) it[Keys.BUSINESS_ADDRESS] = businessAddress
             if (paymentDetails.isNotBlank()) it[Keys.PAYMENT_DETAILS] = paymentDetails
+            budgetAlertThresholdPct?.let { pct ->
+                it[Keys.BUDGET_ALERT_THRESHOLD] = pct.coerceIn(50, 100)
+            }
+            debtStrategy?.let { strat ->
+                it[Keys.DEBT_STRATEGY] = if (strat.equals("avalanche", ignoreCase = true)) "avalanche" else "snowball"
+            }
+            debtExtraPaymentMinor?.let { extra ->
+                it[Keys.DEBT_EXTRA_MINOR] = extra.coerceAtLeast(0L)
+            }
         }
     }
 }

@@ -46,6 +46,7 @@ import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.widget.CasheroSummaryWidget
 import org.cashero.ai.domain.AppNotification
 import org.cashero.ai.domain.AssistantMessage
+import org.cashero.ai.domain.AuthValidator
 import org.cashero.ai.domain.BackupPreviewSummary
 import org.cashero.ai.domain.CasheroBackup
 import org.cashero.ai.domain.Client
@@ -96,7 +97,6 @@ data class CasheroUiState(
     val activeYear: Int = LocalDate.now().year,
     val historyFilters: HistoryFilters = HistoryFilters(),
     val isUnlocked: Boolean = true,
-    val pendingRecoveryPhrase: List<String>? = null,
     val dailyQuote: DailyQuote = QuoteService.randomFallback(),
     val quoteLoading: Boolean = false,
     val quoteVisible: Boolean = true,
@@ -143,7 +143,6 @@ class CasheroViewModel(
     private val _isUnlocked = MutableStateFlow(startUnlocked)
     private val _pinGateInitialized = MutableStateFlow(startUnlocked)
     private val _avatarBitmap = MutableStateFlow<Bitmap?>(null)
-    private val _pendingRecoveryPhrase = MutableStateFlow<List<String>?>(null)
     private val _dailyQuote = MutableStateFlow(QuoteService.randomFallback())
     private val _quoteLoading = MutableStateFlow(false)
     private val _quoteVisible = MutableStateFlow(true)
@@ -466,10 +465,9 @@ class CasheroViewModel(
         },
         combine(
             _isUnlocked,
-            _pendingRecoveryPhrase,
             _avatarBitmap,
-        ) { unlocked, recovery, avatar ->
-            SecurityUi(unlocked, recovery, avatar)
+        ) { unlocked, avatar ->
+            SecurityUi(unlocked, avatar)
         },
         extraUiFlow,
         aiAndSyncFlow,
@@ -480,7 +478,6 @@ class CasheroViewModel(
         val activeYear = core.activeYear
         val filters = core.filters
         val unlocked = security.unlocked
-        val recovery = security.recovery
         val avatar = security.avatar
 
         if (!_pinGateInitialized.value) {
@@ -521,7 +518,6 @@ class CasheroViewModel(
             activeYear = activeYear,
             historyFilters = filters,
             isUnlocked = if (!settings.pinEnabled) true else unlocked,
-            pendingRecoveryPhrase = recovery,
             dailyQuote = extra.dailyQuote,
             quoteLoading = extra.quoteLoading,
             quoteVisible = extra.quoteVisible,
@@ -557,7 +553,6 @@ class CasheroViewModel(
 
     private data class SecurityUi(
         val unlocked: Boolean,
-        val recovery: List<String>?,
         val avatar: Bitmap?,
     )
 
@@ -1017,23 +1012,15 @@ class CasheroViewModel(
             return
         }
         viewModelScope.launch {
-            val (hash, salt, phrase, phraseHash) = withContext(Dispatchers.Default) {
+            val (hash, salt) = withContext(Dispatchers.Default) {
                 val generatedSalt = PinSecurity.generateSaltHex()
                 val hashedPin = PinSecurity.hashPin(pin, generatedSalt)
-                val generatedPhrase = PinSecurity.generateRecoveryPhrase()
-                val hashedPhrase = PinSecurity.hashRecoveryPhrase(generatedPhrase.joinToString(" "))
-                listOf(hashedPin, generatedSalt, generatedPhrase, hashedPhrase)
+                hashedPin to generatedSalt
             }
-            preferences.savePin(hash as String, salt as String, phraseHash as String)
+            preferences.savePin(hash, salt)
             _isUnlocked.value = true
-            @Suppress("UNCHECKED_CAST")
-            _pendingRecoveryPhrase.value = phrase as List<String>
+            emitMessage("PIN updated.")
         }
-    }
-
-    fun acknowledgeRecoveryPhrase() {
-        _pendingRecoveryPhrase.value = null
-        emitMessage("PIN protection enabled.")
     }
 
     fun disablePin() {
@@ -1044,16 +1031,56 @@ class CasheroViewModel(
         }
     }
 
-    fun recoverWithPhrase(input: String): Boolean {
-        val s = uiState.value.settings
-        return if (PinSecurity.verifyRecoveryPhrase(input, s.recoveryPhraseHash)) {
-            viewModelScope.launch {
-                preferences.disablePin()
-                _isUnlocked.value = true
-                emitMessage("Recovery phrase verified. PIN removed.")
+    suspend fun sendPinRecoveryEmail(enteredEmail: String): Result<String> {
+        val accountEmail = AuthValidator.normalizeEmail(userEmail.orEmpty())
+        if (isGuest || accountEmail.isBlank()) {
+            return Result.failure(
+                IllegalStateException("Guest workspaces have no linked email address.")
+            )
+        }
+        val normalized = AuthValidator.normalizeEmail(enteredEmail)
+        val validationErr = AuthValidator.validatePasswordReset(normalized)
+        if (validationErr != null) {
+            return Result.failure(IllegalArgumentException(validationErr))
+        }
+        if (!normalized.equals(accountEmail, ignoreCase = true)) {
+            return Result.failure(
+                IllegalArgumentException("That email does not match the signed-in account.")
+            )
+        }
+        if (isEmailPasswordUser) {
+            val err = AuthService.sendPasswordReset(normalized)
+            if (err != null) {
+                return Result.failure(IllegalStateException(err.message))
             }
-            true
-        } else false
+            return Result.success("Recovery email sent to $normalized.")
+        }
+        return Result.success("Account email verified for $normalized.")
+    }
+
+    suspend fun verifyPinRecoveryPassword(password: String): AuthErrorInfo? =
+        AuthService.reauthenticateEmailPassword(password)
+
+    suspend fun sendCurrentUserPasswordResetEmail(): AuthErrorInfo? {
+        val email = userEmail?.takeIf { it.isNotBlank() }
+            ?: return AuthErrorInfo(
+                title = "No email found",
+                message = "No email address is linked to this account.",
+                diagnosticDetails = "userEmail was blank",
+            )
+        val err = AuthService.sendPasswordReset(email)
+        if (err == null) {
+            emitMessage("Password reset email sent to $email.")
+        }
+        return err
+    }
+
+    fun completePinResetAfterVerification() {
+        viewModelScope.launch {
+            preferences.disablePin()
+            _isUnlocked.value = false
+            emitMessage("Identity verified. Create a new 4-digit PIN.")
+        }
     }
 
     // ─── Expenses ──────────────────────────────────────────────────
@@ -2122,6 +2149,13 @@ class CasheroViewModel(
                 includeExpectedTaxIncome = backup.includeExpectedTaxIncome,
                 emergencyFundMonthlyTargetMinor = backup.emergencyFundMonthlyTargetMinor,
                 categoryBudgets = backup.categoryBudgets,
+                businessName = backup.businessProfile.name,
+                businessEmail = backup.businessProfile.email,
+                businessAddress = backup.businessProfile.address,
+                paymentDetails = backup.businessProfile.paymentDetails,
+                budgetAlertThresholdPct = backup.budgetAlertThresholdPct,
+                debtStrategy = backup.debtStrategy,
+                debtExtraPaymentMinor = backup.debtExtraMonthlyMinor,
             )
             val restoredWorkspace = repository.observeWorkspace(isDemo = false).first()
             val restoredSettings = preferences.settings.first()

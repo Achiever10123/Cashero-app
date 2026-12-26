@@ -17,8 +17,8 @@ android {
         applicationId = "com.aistudio.cashero.kxmpzq"
         minSdk = 24
         targetSdk = 36
-        versionCode = ciVersionCode ?: 26
-        versionName = ciVersionName ?: "4.0.0"
+        versionCode = ciVersionCode ?: 1
+        versionName = ciVersionName ?: "1.1.1"
 
         vectorDrawables {
             useSupportLibrary = true

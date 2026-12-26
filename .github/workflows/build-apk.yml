@@ -65,8 +65,8 @@ jobs:
           name_match = re.search(r'versionName\s*=\s*(?:ciVersionName\s*\?:\s*)?"([^"]+)"', gradle_text)
           code_match = re.search(r'versionCode\s*=\s*(?:ciVersionCode\s*\?:\s*)?(\d+)', gradle_text)
 
-          base_name = name_match.group(1) if name_match else "3.1.0"
-          base_code = int(code_match.group(1)) if code_match else 25
+          base_name = name_match.group(1) if name_match else "1.1.1"
+          base_code = int(code_match.group(1)) if code_match else 1
 
           run_num_raw = os.environ.get("RUN_NUMBER", "0").strip()
           run_num = int(run_num_raw) if run_num_raw.isdigit() else 0

@@ -101,4 +101,123 @@ class SecurityHardeningTest {
         assertTrue(AvatarManager.isSupportedImageHeader(pngHeader))
         assertFalse(AvatarManager.isSupportedImageHeader(fakeText))
     }
+
+    @Test
+    fun backupParserRestoresExactWebAppBackupFormat() {
+        val webBackupJson = """
+            {
+              "expenses": [
+                {
+                  "id": 1797603430494,
+                  "amount": 3000,
+                  "amountMinor": 300000,
+                  "currency": "USD",
+                  "category": "Software & Tools",
+                  "note": "ID",
+                  "date": "2026-12-15",
+                  "tags": []
+                }
+              ],
+              "payouts": [
+                {
+                  "id": 1798285377748,
+                  "amount": 89765,
+                  "amountMinor": 8976500,
+                  "currency": "USD",
+                  "month": 11,
+                  "year": 2026,
+                  "note": ""
+                }
+              ],
+              "goals": [],
+              "recurring": [],
+              "clients": [],
+              "invoices": [],
+              "incomeStreams": [],
+              "incomeRecords": [],
+              "projects": [],
+              "fundTransactions": [],
+              "aiConversation": [],
+              "taxReserveRate": 0,
+              "taxPaidMinor": 0,
+              "includeExpectedTaxIncome": false,
+              "emergencyFundMonthlyTargetMinor": 0,
+              "moneySchemaVersion": 1,
+              "lastAnalysis": null,
+              "lastAnalysisDate": null,
+              "lastCheckin": null,
+              "lastCheckinDate": null,
+              "lastAnalysisMonthKey": null,
+              "theme": "dark",
+              "currency": "USD",
+              "autoLockTimeout": 15,
+              "profile": "personal",
+              "monthlyBudget": null,
+              "monthlyBudgetMinor": null,
+              "debts": [],
+              "categoryBudgets": {},
+              "budgetAlertThresholdPct": 80,
+              "debtStrategy": "avalanche",
+              "debtExtraMonthlyMinor": 0,
+              "businessProfile": {
+                "name": "Cashero Studio",
+                "email": "studio@example.com",
+                "address": "123 Main St",
+                "paymentDetails": "Bank 0001"
+              },
+              "soundEnabled": false,
+              "hapticEnabled": true
+            }
+        """.trimIndent()
+
+        val result = CsvAndBackupUtils.parseBackupJson(webBackupJson)
+        assertTrue("Expected web backup to parse cleanly: ${result.exceptionOrNull()}", result.isSuccess)
+        val backup = result.getOrThrow()
+        assertEquals(1, backup.moneySchemaVersion)
+        assertEquals("USD", backup.currency)
+        assertEquals("personal", backup.profile)
+        assertNull(backup.monthlyBudgetMinor)
+        assertEquals(80, backup.budgetAlertThresholdPct)
+        assertEquals("avalanche", backup.debtStrategy)
+        assertEquals("Cashero Studio", backup.businessProfile.name)
+        assertEquals("studio@example.com", backup.businessProfile.email)
+
+        assertEquals(1, backup.expenses.size)
+        assertEquals("1797603430494", backup.expenses[0].id)
+        assertEquals(300000L, backup.expenses[0].amountMinor)
+        assertEquals("Software & Tools", backup.expenses[0].category)
+        assertEquals("ID", backup.expenses[0].note)
+        assertEquals("2026-12-15", backup.expenses[0].date)
+
+        assertEquals(1, backup.payouts.size)
+        assertEquals("1798285377748", backup.payouts[0].id)
+        assertEquals(8976500L, backup.payouts[0].amountMinor)
+        assertEquals(11, backup.payouts[0].month)
+        assertEquals(2026, backup.payouts[0].year)
+    }
+
+    @Test
+    fun backupParserFallsBackToMajorAmountWhenMinorIsMissing() {
+        val legacyJson = """
+            {
+              "moneySchemaVersion": 1,
+              "currency": "USD",
+              "profile": "freelancer",
+              "monthlyBudget": 1250.5,
+              "expenses": [
+                { "id": 99, "amount": 42.75, "category": "Food & Dining", "date": "2026-12-10" }
+              ],
+              "payouts": [
+                { "id": 100, "amount": 1500, "month": 11, "year": 2026 }
+              ]
+            }
+        """.trimIndent()
+        val parsed = CsvAndBackupUtils.parseBackupJson(legacyJson).getOrThrow()
+        assertEquals("freelancer", parsed.profile)
+        assertEquals(125050L, parsed.monthlyBudgetMinor)
+        assertEquals(4275L, parsed.expenses[0].amountMinor)
+        assertEquals("99", parsed.expenses[0].id)
+        assertEquals(150000L, parsed.payouts[0].amountMinor)
+        assertEquals("100", parsed.payouts[0].id)
+    }
 }

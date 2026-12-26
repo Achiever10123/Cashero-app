@@ -15,35 +15,35 @@ class AppUpdateManagerTest {
     fun parsesNewerReleaseAndPrefersLatestApkAssetWithChecksum() {
         val sampleJson = """
             {
-              "tag_name": "v3.2.0",
-              "name": "Cashero AI 3.2.0",
+              "tag_name": "v1.1.0",
+              "name": "Cashero AI 1.1.0",
               "body": "Faster PIN unlock — smoother animations",
-              "html_url": "https://github.com/Achiever10123/Cashero-app/releases/tag/v3.2.0",
+              "html_url": "https://github.com/Achiever10123/Cashero-app/releases/tag/v1.1.0",
               "draft": false,
               "assets": [
                 {
-                  "name": "cashero-ai-3.2.0.apk",
-                  "browser_download_url": "https://github.com/Achiever10123/Cashero-app/releases/download/v3.2.0/cashero-ai-3.2.0.apk",
+                  "name": "cashero-ai-1.1.0.apk",
+                  "browser_download_url": "https://github.com/Achiever10123/Cashero-app/releases/download/v1.1.0/cashero-ai-1.1.0.apk",
                   "size": 12000000
                 },
                 {
                   "name": "cashero-ai-latest.apk",
-                  "browser_download_url": "https://github.com/Achiever10123/Cashero-app/releases/download/v3.2.0/cashero-ai-latest.apk",
+                  "browser_download_url": "https://github.com/Achiever10123/Cashero-app/releases/download/v1.1.0/cashero-ai-latest.apk",
                   "size": 12582912
                 },
                 {
                   "name": "cashero-ai-latest.apk.sha256",
-                  "browser_download_url": "https://github.com/Achiever10123/Cashero-app/releases/download/v3.2.0/cashero-ai-latest.apk.sha256",
+                  "browser_download_url": "https://github.com/Achiever10123/Cashero-app/releases/download/v1.1.0/cashero-ai-latest.apk.sha256",
                   "size": 90
                 }
               ]
             }
         """.trimIndent()
 
-        val info = AppUpdateManager.parseReleaseJson(sampleJson, "3.1.0", 25)
+        val info = AppUpdateManager.parseReleaseJson(sampleJson, "1.0.0", 1)
         assertNotNull(info)
         assertTrue(info!!.isUpdateAvailable)
-        assertEquals("v3.2.0", info.latestTag)
+        assertEquals("v1.1.0", info.latestTag)
         assertEquals("cashero-ai-latest.apk", info.apkName)
         assertEquals("12.0 MB", AppUpdateManager.formatBytes(info.apkSizeBytes))
         assertTrue(info.sha256Url!!.endsWith("cashero-ai-latest.apk.sha256"))
@@ -52,16 +52,16 @@ class AppUpdateManagerTest {
 
     @Test
     fun detectsSameVersionAsUpToDateAndNewerBuildNumberAsUpdate() {
-        assertFalse(AppUpdateManager.isRemoteNewer("v3.1.0", "", "3.1.0", 25))
-        assertFalse(AppUpdateManager.isRemoteNewer("v3.0.9", "", "3.1.0", 25))
-        assertTrue(AppUpdateManager.isRemoteNewer("v3.1.1", "", "3.1.0", 25))
-        assertTrue(AppUpdateManager.isRemoteNewer("v3.1.0+26", "", "3.1.0", 25))
-        assertTrue(AppUpdateManager.isRemoteNewer("latest", "Cashero AI 3.1.0 build 27", "3.1.0", 25))
+        assertFalse(AppUpdateManager.isRemoteNewer("v1.0.0", "", "1.0.0", 1))
+        assertFalse(AppUpdateManager.isRemoteNewer("v0.9.9", "", "1.0.0", 1))
+        assertTrue(AppUpdateManager.isRemoteNewer("v1.0.1", "", "1.0.0", 1))
+        assertTrue(AppUpdateManager.isRemoteNewer("v1.0.0+2", "", "1.0.0", 1))
+        assertTrue(AppUpdateManager.isRemoteNewer("latest", "Cashero AI 1.0.0 build 3", "1.0.0", 1))
     }
 
     @Test
     fun enforcesHttpsGitHubHostAllowlist() {
-        assertTrue(AppUpdateManager.isAllowedDownloadUrl("https://github.com/Achiever10123/Cashero-app/releases/download/v3.2.0/app.apk"))
+        assertTrue(AppUpdateManager.isAllowedDownloadUrl("https://github.com/Achiever10123/Cashero-app/releases/download/v1.1.0/app.apk"))
         assertTrue(AppUpdateManager.isAllowedDownloadUrl("https://objects.githubusercontent.com/some-path/app.apk"))
         assertFalse(AppUpdateManager.isAllowedDownloadUrl("http://github.com/Achiever10123/Cashero-app/app.apk"))
         assertFalse(AppUpdateManager.isAllowedDownloadUrl("https://evil.example.com/app.apk"))
@@ -88,6 +88,6 @@ class AppUpdateManagerTest {
     @Test
     fun ignoresDraftReleases() {
         val draftJson = """{"tag_name":"v9.9.9","draft":true,"assets":[]}"""
-        assertNull(AppUpdateManager.parseReleaseJson(draftJson, "3.1.0", 25))
+        assertNull(AppUpdateManager.parseReleaseJson(draftJson, "1.0.0", 1))
     }
 }

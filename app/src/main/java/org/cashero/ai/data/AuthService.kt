@@ -163,6 +163,51 @@ object AuthService {
         return user.providerData.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
     }
 
+    suspend fun reauthenticateEmailPassword(password: String): AuthErrorInfo? {
+        val user = Firebase.auth.currentUser
+            ?: return AuthErrorInfo(
+                title = "Not signed in",
+                message = "Sign in again to reset your PIN.",
+                diagnosticDetails = "currentUser was null",
+            )
+        if (!isEmailPasswordUser(user)) {
+            return AuthErrorInfo(
+                title = "Not available",
+                message = "Use Google verification to reset the PIN for this account.",
+                diagnosticDetails = "Provider is not password",
+            )
+        }
+        val email = user.email?.takeIf { it.isNotBlank() }
+            ?: return AuthErrorInfo(
+                title = "Account email missing",
+                message = "Unable to verify your email address.",
+                diagnosticDetails = "user.email was empty",
+            )
+        if (password.isBlank()) {
+            return AuthErrorInfo(
+                title = "Enter your password",
+                message = "Enter your account password to confirm your identity.",
+                diagnosticDetails = "Empty password",
+            )
+        }
+        return try {
+            val credential = EmailAuthProvider.getCredential(email, password)
+            user.reauthenticate(credential).await()
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: FirebaseAuthInvalidCredentialsException) {
+            AuthErrorInfo(
+                title = "Incorrect password",
+                message = "That password did not match. If you reset it from the email link, enter the new password.",
+                diagnosticDetails = "Reauthentication rejected",
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "PIN reset reauthentication failed: ${e::class.java.simpleName}")
+            mapEmailAuthError(e, isSignUp = false)
+        }
+    }
+
     suspend fun changePassword(
         currentPassword: String,
         newPassword: String,

@@ -14,26 +14,6 @@ object PinSecurity {
     private const val KEY_LENGTH_BITS = 256
     private val random = SecureRandom()
 
-    // Curated Cashero recovery wordlist (128 crisp memorable words)
-    private val WORDS = listOf(
-        "anchor", "apple", "arrow", "aspen", "atlas", "badge", "basin", "berry",
-        "blade", "bloom", "breeze", "bridge", "brook", "cabin", "canyon", "cedar",
-        "chalk", "charm", "cliff", "cloud", "clover", "comet", "coral", "crane",
-        "crest", "crown", "delta", "drift", "eagle", "ember", "fable", "ferry",
-        "field", "flint", "flora", "focus", "forest", "forge", "frost", "garden",
-        "glade", "globe", "grain", "grove", "harbor", "haven", "hazel", "hearth",
-        "heron", "hollow", "island", "ivory", "jasper", "kelp", "kite", "lantern",
-        "larch", "laurel", "ledger", "lemon", "lichen", "linen", "lotus", "maple",
-        "marble", "meadow", "melon", "mint", "mirror", "moss", "nectar", "oak",
-        "ocean", "olive", "opal", "orbit", "orchid", "otter", "palm", "pebble",
-        "petal", "pine", "plume", "pond", "poplar", "prism", "quartz", "raven",
-        "reed", "ridge", "ripple", "river", "robin", "sage", "sail", "sand",
-        "shell", "shore", "silver", "slate", "snow", "solar", "spark", "spruce",
-        "stone", "stream", "summit", "sun", "swift", "terra", "thistle", "timber",
-        "torch", "trail", "tulip", "valley", "vault", "verge", "vine", "wave",
-        "willow", "wind", "wren", "yarrow", "zenith", "zephyr", "birch", "creek"
-    )
-
     fun generateSaltHex(): String {
         val bytes = ByteArray(16)
         random.nextBytes(bytes)
@@ -85,20 +65,5 @@ object PinSecurity {
         val hex = parts[1]
         if (!hex.matches(Regex("^[0-9a-fA-F]{64}$"))) return null
         return iters to hex
-    }
-
-    fun generateRecoveryPhrase(): List<String> =
-        List(12) { WORDS[random.nextInt(WORDS.size)] }
-
-    fun hashRecoveryPhrase(phrase: String): String {
-        val normalized = phrase.trim().lowercase().replace(Regex("\\s+"), " ")
-        val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }
-    }
-
-    fun verifyRecoveryPhrase(input: String, storedHash: String): Boolean {
-        if (storedHash.isBlank()) return false
-        val candidate = hashRecoveryPhrase(input)
-        return MessageDigest.isEqual(candidate.toByteArray(), storedHash.toByteArray())
     }
 }

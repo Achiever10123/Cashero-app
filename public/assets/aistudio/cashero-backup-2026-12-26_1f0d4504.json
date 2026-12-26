@@ -1,0 +1,63 @@
+{
+  "expenses": [
+    {
+      "id": 1797603430494,
+      "amount": 3000,
+      "amountMinor": 300000,
+      "currency": "USD",
+      "category": "Software & Tools",
+      "note": "ID",
+      "date": "2026-12-15",
+      "tags": []
+    }
+  ],
+  "payouts": [
+    {
+      "id": 1798285377748,
+      "amount": 89765,
+      "amountMinor": 8976500,
+      "currency": "USD",
+      "month": 11,
+      "year": 2026,
+      "note": ""
+    }
+  ],
+  "goals": [],
+  "recurring": [],
+  "clients": [],
+  "invoices": [],
+  "incomeStreams": [],
+  "incomeRecords": [],
+  "projects": [],
+  "fundTransactions": [],
+  "aiConversation": [],
+  "taxReserveRate": 0,
+  "taxPaidMinor": 0,
+  "includeExpectedTaxIncome": false,
+  "emergencyFundMonthlyTargetMinor": 0,
+  "moneySchemaVersion": 1,
+  "lastAnalysis": null,
+  "lastAnalysisDate": null,
+  "lastCheckin": null,
+  "lastCheckinDate": null,
+  "lastAnalysisMonthKey": null,
+  "theme": "dark",
+  "currency": "USD",
+  "autoLockTimeout": 15,
+  "profile": "personal",
+  "monthlyBudget": null,
+  "monthlyBudgetMinor": null,
+  "debts": [],
+  "categoryBudgets": {},
+  "budgetAlertThresholdPct": 80,
+  "debtStrategy": "avalanche",
+  "debtExtraMonthlyMinor": 0,
+  "businessProfile": {
+    "name": "",
+    "email": "",
+    "address": "",
+    "paymentDetails": ""
+  },
+  "soundEnabled": false,
+  "hapticEnabled": true
+}

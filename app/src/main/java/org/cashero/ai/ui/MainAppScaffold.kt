@@ -139,11 +139,13 @@ import org.cashero.ai.ui.screens.OnboardingScreen
 import org.cashero.ai.ui.screens.PayoutsScreen
 import org.cashero.ai.ui.screens.NotificationsScreen
 import org.cashero.ai.ui.screens.PinLockScreen
+import org.cashero.ai.ui.screens.ProfileSettingsScreen
+import org.cashero.ai.data.AuthService
 import org.cashero.ai.ui.screens.QuickAddSheet
-import org.cashero.ai.ui.screens.RecoveryPhraseOverlay
 import org.cashero.ai.ui.screens.RecurringScreen
 import org.cashero.ai.ui.screens.SettingsScreen
 import org.cashero.ai.ui.screens.SubDestination
+import org.cashero.ai.ui.screens.findActivity
 import org.cashero.ai.ui.screens.signOutOfFirebase
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.widget.CasheroSummaryWidget
@@ -346,21 +348,25 @@ fun MainAppScaffold(
         return
     }
 
-    if (state.pendingRecoveryPhrase != null) {
-        RecoveryPhraseOverlay(
-            words = state.pendingRecoveryPhrase,
-            onConfirmed = { viewModel.acknowledgeRecoveryPhrase() }
-        )
-        return
-    }
-
     if (!state.isUnlocked) {
         CompositionLocalProvider(LocalFeedback provides viewModel.feedbackEngine) {
             PinLockScreen(
                 biometricEnabled = state.settings.biometricEnabled,
+                userEmail = state.userEmail,
+                isGuest = state.isGuest,
+                isEmailPasswordUser = state.isEmailPasswordUser,
                 onUnlock = { viewModel.unlockWithPin(it) },
                 onBiometricSuccess = { viewModel.unlockWithBiometric() },
-                onRecoverWithPhrase = { viewModel.recoverWithPhrase(it) }
+                onSendPinRecoveryEmail = { entered -> viewModel.sendPinRecoveryEmail(entered) },
+                onVerifyRecoveryPassword = { pw -> viewModel.verifyPinRecoveryPassword(pw) },
+                onVerifyRecoveryGoogle = {
+                    AuthService.performInteractiveGoogleSignIn(
+                        context = context,
+                        activity = context.findActivity(),
+                    )
+                },
+                onResetPinAfterVerification = { viewModel.completePinResetAfterVerification() },
+                onRequestSignIn = onRequestSignIn,
             )
         }
         return
@@ -488,7 +494,7 @@ fun MainAppScaffold(
                                         }
                                     }
                                     IconButton(
-                                        onClick = { activeSubDest = SubDestination.SETTINGS },
+                                        onClick = { activeSubDest = SubDestination.PROFILE },
                                         modifier = Modifier.testTag("header_profile_btn"),
                                     ) {
                                         org.cashero.ai.ui.components.UserAvatarCircle(
@@ -662,27 +668,11 @@ fun MainAppScaffold(
                                         onSavePayout = { y, m, a, n -> viewModel.savePayout(y, m, a, n) },
                                         onDeletePayout = { viewModel.deletePayout(it) }
                                     )
-                                    SubDestination.SETTINGS -> SettingsScreen(
+                                    SubDestination.PROFILE -> ProfileSettingsScreen(
                                         state = state,
-                                        onToggleTheme = { viewModel.toggleTheme() },
-                                        onSetHighContrast = { viewModel.setHighContrast(it) },
-                                        onSetTextScale = { viewModel.setTextScale(it) },
-                                        onSetCurrency = { viewModel.setCurrency(it) },
-                                        onSetProfile = { viewModel.setProfile(it) },
-                                        onSetBudget = { viewModel.setMonthlyBudget(it) },
-                                        onEnterDemo = { viewModel.enterDemoMode() },
-                                        onExitDemo = { viewModel.exitDemoMode() },
-                                        onResetDemo = { viewModel.resetDemoData() },
                                         onSetupPin = { viewModel.setupPin(it) },
                                         onSetBiometricEnabled = { viewModel.setBiometricEnabled(it) },
-                                        onSetHideBalances = { viewModel.setHideBalances(it) },
-                                        onSetHapticFeedback = { viewModel.setHapticFeedback(it) },
-                                        onTestHaptic = { viewModel.previewHaptic() },
                                         onSetAutoLockTimeout = { viewModel.setAutoLockTimeout(it) },
-                                        onSaveBusinessDetails = { n, e, a, p -> viewModel.updateBusinessDetails(n, e, a, p) },
-                                        onExportBackupJson = { guardExport { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") } },
-                                        onRestoreBackupJson = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
-                                        onExportCsv = { guardExport { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") } },
                                         onSyncNow = { viewModel.syncNow() },
                                         onSignOut = {
                                             coroutineScope.launch {
@@ -695,6 +685,28 @@ fun MainAppScaffold(
                                         onChangePassword = { currPw, newPw, confPw ->
                                             viewModel.changePassword(currPw, newPw, confPw)
                                         },
+                                        onSendPasswordResetEmail = {
+                                            viewModel.sendCurrentUserPasswordResetEmail()
+                                        },
+                                    )
+                                    SubDestination.SETTINGS -> SettingsScreen(
+                                        state = state,
+                                        onToggleTheme = { viewModel.toggleTheme() },
+                                        onSetHighContrast = { viewModel.setHighContrast(it) },
+                                        onSetTextScale = { viewModel.setTextScale(it) },
+                                        onSetCurrency = { viewModel.setCurrency(it) },
+                                        onSetProfile = { viewModel.setProfile(it) },
+                                        onSetBudget = { viewModel.setMonthlyBudget(it) },
+                                        onEnterDemo = { viewModel.enterDemoMode() },
+                                        onExitDemo = { viewModel.exitDemoMode() },
+                                        onResetDemo = { viewModel.resetDemoData() },
+                                        onSetHideBalances = { viewModel.setHideBalances(it) },
+                                        onSetHapticFeedback = { viewModel.setHapticFeedback(it) },
+                                        onTestHaptic = { viewModel.previewHaptic() },
+                                        onSaveBusinessDetails = { n, e, a, p -> viewModel.updateBusinessDetails(n, e, a, p) },
+                                        onExportBackupJson = { guardExport { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") } },
+                                        onRestoreBackupJson = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                                        onExportCsv = { guardExport { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") } },
                                         isCheckingUpdates = isCheckingUpdates,
                                         updateStatusMessage = updateStatusMessage,
                                         onSetAutoUpdateEnabled = { viewModel.setAutoUpdateEnabled(it) },

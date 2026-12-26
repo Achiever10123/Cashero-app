@@ -28,14 +28,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -54,14 +56,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.cashero.ai.data.AuthErrorInfo
+import org.cashero.ai.data.FeedbackEffect
 import org.cashero.ai.ui.components.BiometricCapability
 import org.cashero.ai.ui.components.BiometricHelper
 import org.cashero.ai.ui.components.CasheroLogoBadge
@@ -69,25 +76,39 @@ import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.LocalFeedback
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun PinLockScreen(
     biometricEnabled: Boolean = true,
+    userEmail: String = "",
+    isGuest: Boolean = false,
+    isEmailPasswordUser: Boolean = false,
     onUnlock: suspend (String) -> Boolean,
     onBiometricSuccess: () -> Unit = {},
-    onRecoverWithPhrase: (String) -> Boolean,
+    onSendPinRecoveryEmail: suspend (enteredEmail: String) -> Result<String>,
+    onVerifyRecoveryPassword: suspend (password: String) -> AuthErrorInfo?,
+    onVerifyRecoveryGoogle: suspend () -> AuthErrorInfo?,
+    onResetPinAfterVerification: () -> Unit,
+    onRequestSignIn: () -> Unit = {},
 ) {
     val c = CasheroTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val feedback = org.cashero.ai.ui.components.LocalFeedback.current
+    val feedback = LocalFeedback.current
+
     var pin by remember { mutableStateOf("") }
     var isVerifying by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var recoveryMode by remember { mutableStateOf(false) }
-    var phraseInput by remember { mutableStateOf("") }
+    var emailInput by remember { mutableStateOf("") }
+    var recoveryEmailSent by remember { mutableStateOf(false) }
+    var recoveryStatusMsg by remember { mutableStateOf<String?>(null) }
+    var recoveryPassword by remember { mutableStateOf("") }
+    var showRecoveryPassword by remember { mutableStateOf(false) }
+    var recoveryBusy by remember { mutableStateOf(false) }
     var failedAttempts by remember { mutableIntStateOf(0) }
     var lockoutUntilMs by remember { mutableLongStateOf(0L) }
     var lockoutSecondsLeft by remember { mutableIntStateOf(0) }
@@ -130,7 +151,7 @@ fun PinLockScreen(
 
     fun appendDigit(d: String) {
         if (pin.length >= 4 || isVerifying || lockoutSecondsLeft > 0) return
-        feedback.play(org.cashero.ai.data.FeedbackEffect.TAP)
+        feedback.play(FeedbackEffect.TAP)
         error = null
         val next = pin + d
         pin = next
@@ -141,7 +162,7 @@ fun PinLockScreen(
                 isVerifying = false
                 if (!ok) {
                     failedAttempts += 1
-                    feedback.play(org.cashero.ai.data.FeedbackEffect.ERROR)
+                    feedback.play(FeedbackEffect.ERROR)
                     if (failedAttempts >= 5) {
                         lockoutUntilMs = System.currentTimeMillis() + 15_000L
                         failedAttempts = 0
@@ -156,7 +177,7 @@ fun PinLockScreen(
                     }
                 } else {
                     failedAttempts = 0
-                    feedback.play(org.cashero.ai.data.FeedbackEffect.SUCCESS)
+                    feedback.play(FeedbackEffect.SUCCESS)
                 }
             }
         }
@@ -172,23 +193,31 @@ fun PinLockScreen(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .widthIn(max = 380.dp)
+                .widthIn(max = 390.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
         ) {
             CasheroLogoBadge(size = 64.dp, cornerRadius = 20.dp)
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Unlock Cashero",
+                text = if (recoveryMode) "Recover your PIN" else "Unlock Cashero",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = c.textPrimary,
+                textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = if (recoveryMode) "Enter your 12-word recovery phrase" else "Enter your 4-digit PIN",
+                text = when {
+                    !recoveryMode -> "Enter your 4-digit PIN"
+                    isGuest || userEmail.isBlank() -> "No email is linked to this guest workspace"
+                    recoveryEmailSent -> "Check your email to confirm and reset your PIN"
+                    else -> "Enter your account email to receive a recovery email"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = c.textSecondary,
+                textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(22.dp))
 
@@ -243,7 +272,7 @@ fun PinLockScreen(
                     onDigit = { appendDigit(it) },
                     onBackspace = {
                         if (pin.isNotEmpty()) {
-                            feedback.play(org.cashero.ai.data.FeedbackEffect.TAP)
+                            feedback.play(FeedbackEffect.TAP)
                             pin = pin.dropLast(1)
                             error = null
                         }
@@ -252,36 +281,209 @@ fun PinLockScreen(
                 )
 
                 Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { recoveryMode = true; error = null }) {
+                TextButton(
+                    onClick = {
+                        recoveryMode = true
+                        recoveryEmailSent = false
+                        recoveryStatusMsg = null
+                        recoveryPassword = ""
+                        error = null
+                    },
+                    modifier = Modifier.testTag("pin_forgot_btn"),
+                ) {
                     Text("Forgot PIN?", color = c.accent, fontWeight = FontWeight.SemiBold)
                 }
             } else {
                 CodexGroupedCard(contentPadding = PaddingValues(18.dp)) {
-                    OutlinedTextField(
-                        value = phraseInput,
-                        onValueChange = { phraseInput = it; error = null },
-                        label = { Text("12-word recovery phrase") },
-                        minLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    error?.let {
+                    if (isGuest || userEmail.isBlank()) {
+                        CodexHintBox(
+                            text = "Guest workspaces are stored only on this phone with no email address attached, so email PIN recovery is unavailable.",
+                            isWarning = true,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        CodexPrimaryButton(
+                            text = "Sign in with email or Google",
+                            onClick = onRequestSignIn,
+                            modifier = Modifier.testTag("pin_recovery_signin_btn"),
+                        )
                         Spacer(Modifier.height(8.dp))
-                        CodexHintBox(text = it, isWarning = true)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    CodexPrimaryButton(
-                        text = "Verify & reset PIN",
-                        onClick = {
-                            if (!onRecoverWithPhrase(phraseInput)) {
-                                error = "Recovery phrase did not match."
+                        CodexSoftButton(
+                            text = "Back to keypad",
+                            onClick = { recoveryMode = false; error = null },
+                        )
+                    } else if (!recoveryEmailSent) {
+                        OutlinedTextField(
+                            value = emailInput,
+                            onValueChange = {
+                                emailInput = it.take(254)
+                                error = null
+                                recoveryStatusMsg = null
+                            },
+                            label = { Text("Account email") },
+                            singleLine = true,
+                            enabled = !recoveryBusy,
+                            shape = RoundedCornerShape(13.dp),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Done,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pin_recovery_email_input"),
+                        )
+                        error?.let {
+                            Spacer(Modifier.height(8.dp))
+                            CodexHintBox(text = it, isWarning = true)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        CodexPrimaryButton(
+                            text = if (recoveryBusy) "Checking..." else if (isEmailPasswordUser) "Send recovery email" else "Verify email",
+                            enabled = !recoveryBusy,
+                            icon = Icons.Rounded.Email,
+                            onClick = {
+                                recoveryBusy = true
+                                error = null
+                                scope.launch {
+                                    val result = onSendPinRecoveryEmail(emailInput)
+                                    recoveryBusy = false
+                                    result.onSuccess { msg ->
+                                        recoveryStatusMsg = msg
+                                        recoveryEmailSent = true
+                                    }.onFailure { err ->
+                                        error = err.message ?: "Could not send recovery email."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("pin_recovery_send_btn"),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        CodexSoftButton(
+                            text = "Back to keypad",
+                            enabled = !recoveryBusy,
+                            onClick = { recoveryMode = false; error = null },
+                        )
+                    } else {
+                        recoveryStatusMsg?.let { msg ->
+                            CodexHintBox(text = msg)
+                            Spacer(Modifier.height(12.dp))
+                        }
+
+                        if (isEmailPasswordUser) {
+                            Text(
+                                text = "After opening the recovery link in your email (or if you remember your password), enter your account password to confirm your identity and set a new PIN.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.textSecondary,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = recoveryPassword,
+                                onValueChange = {
+                                    recoveryPassword = it
+                                    error = null
+                                },
+                                label = { Text("Account password") },
+                                singleLine = true,
+                                enabled = !recoveryBusy,
+                                shape = RoundedCornerShape(13.dp),
+                                visualTransformation = if (showRecoveryPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                trailingIcon = {
+                                    IconButton(onClick = { showRecoveryPassword = !showRecoveryPassword }) {
+                                        Icon(
+                                            if (showRecoveryPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showRecoveryPassword) "Hide password" else "Show password",
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pin_recovery_password_input"),
+                            )
+                            error?.let {
+                                Spacer(Modifier.height(8.dp))
+                                CodexHintBox(text = it, isWarning = true)
                             }
-                        },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    CodexSoftButton(
-                        text = "Back to keypad",
-                        onClick = { recoveryMode = false; error = null },
-                    )
+                            Spacer(Modifier.height(14.dp))
+                            CodexPrimaryButton(
+                                text = if (recoveryBusy) "Verifying..." else "Verify & reset PIN",
+                                enabled = !recoveryBusy,
+                                onClick = {
+                                    recoveryBusy = true
+                                    error = null
+                                    scope.launch {
+                                        val err = onVerifyRecoveryPassword(recoveryPassword)
+                                        recoveryBusy = false
+                                        if (err == null) {
+                                            recoveryPassword = ""
+                                            onResetPinAfterVerification()
+                                        } else {
+                                            error = err.message
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("pin_recovery_confirm_btn"),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            CodexSoftButton(
+                                text = "Resend recovery email",
+                                enabled = !recoveryBusy,
+                                onClick = {
+                                    recoveryBusy = true
+                                    error = null
+                                    scope.launch {
+                                        val res = onSendPinRecoveryEmail(emailInput)
+                                        recoveryBusy = false
+                                        res.onSuccess { msg -> recoveryStatusMsg = msg }
+                                            .onFailure { err -> error = err.message }
+                                    }
+                                },
+                            )
+                        } else {
+                            Text(
+                                text = "Your email matches this signed-in Google account. Confirm ownership with Google to set a new 4-digit PIN.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.textSecondary,
+                            )
+                            error?.let {
+                                Spacer(Modifier.height(8.dp))
+                                CodexHintBox(text = it, isWarning = true)
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            CodexPrimaryButton(
+                                text = if (recoveryBusy) "Verifying..." else "Verify with Google & reset PIN",
+                                enabled = !recoveryBusy,
+                                onClick = {
+                                    recoveryBusy = true
+                                    error = null
+                                    scope.launch {
+                                        val err = onVerifyRecoveryGoogle()
+                                        recoveryBusy = false
+                                        if (err == null) {
+                                            onResetPinAfterVerification()
+                                        } else {
+                                            error = err.message
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("pin_recovery_google_verify_btn"),
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        CodexSoftButton(
+                            text = "Back to keypad",
+                            enabled = !recoveryBusy,
+                            onClick = {
+                                recoveryMode = false
+                                recoveryEmailSent = false
+                                recoveryPassword = ""
+                                error = null
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -407,94 +609,6 @@ private fun KeypadDigitButton(
                 fontWeight = FontWeight.SemiBold,
                 color = if (pressed) c.accent else c.textPrimary,
             )
-        }
-    }
-}
-
-@Composable
-fun RecoveryPhraseOverlay(
-    words: List<String>,
-    onConfirmed: () -> Unit,
-) {
-    val c = CasheroTheme.colors
-    var saved by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.bg)
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 460.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            CodexGroupedCard(contentPadding = PaddingValues(20.dp)) {
-                Text(
-                    "Save your recovery phrase",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = c.textPrimary,
-                )
-                Spacer(Modifier.height(10.dp))
-                CodexHintBox(
-                    text = "This is the only way to reset your PIN on this phone. Write these 12 words down offline.",
-                    isWarning = true,
-                    icon = Icons.Rounded.WarningAmber,
-                )
-                Spacer(Modifier.height(14.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    words.chunked(2).forEachIndexed { rowIdx, pair ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            pair.forEachIndexed { colIdx, word ->
-                                val num = rowIdx * 2 + colIdx + 1
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = c.cardAlt,
-                                    border = BorderStroke(1.dp, c.border),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(
-                                        "$num. $word",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = c.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                CodexSoftButton(
-                    text = "Copy phrase",
-                    icon = Icons.Rounded.ContentCopy,
-                    onClick = { clipboard.setText(AnnotatedString(words.joinToString(" "))) },
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { saved = !saved },
-                ) {
-                    Checkbox(checked = saved, onCheckedChange = { saved = it })
-                    Text(
-                        "I saved my recovery phrase safely",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.textPrimary,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                CodexPrimaryButton(
-                    text = "Continue",
-                    enabled = saved,
-                    onClick = onConfirmed,
-                )
-            }
         }
     }
 }

@@ -40,7 +40,7 @@ object LegalDocuments {
             id = "security",
             shortLabel = "Security",
             title = "5. Security",
-            body = "PIN lock uses salted PBKDF2-SHA256 hashing on your device. Always keep your 12-word recovery phrase and exported JSON/CSV backups in a secure place.",
+            body = "PIN lock uses salted PBKDF2-SHA256 hashing on your device. If you forget your PIN, you can recover access by verifying your account email. Always keep your exported JSON/CSV backups in a secure place.",
         ),
         LegalSection(
             id = "cloud",

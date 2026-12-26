@@ -28,6 +28,11 @@ import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -81,7 +86,7 @@ private val HELP_FAQS = listOf(
     ),
     FaqItem(
         "How does PIN lock recovery work?",
-        "Turn on a 4-digit PIN in Settings > Privacy & security. Cashero hashes your PIN locally with PBKDF2-SHA256 and shows a 12-word recovery phrase you should write down offline."
+        "Manage your 4-digit PIN and biometric unlock in Profile & security (tap your profile picture in the header). Cashero hashes your PIN locally with PBKDF2-SHA256. If you forget your PIN, tap Forgot PIN? on the lock screen to recover access using your account email."
     ),
     FaqItem(
         "What is Demo mode?",
@@ -89,7 +94,7 @@ private val HELP_FAQS = listOf(
     ),
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HelpScreen(
     isGuest: Boolean = false,
@@ -219,7 +224,17 @@ fun HelpScreen(
     }
 
     if (showFeedbackDialog) {
+        val feedbackCategories = remember {
+            listOf(
+                "bug" to "Bug report",
+                "feature" to "Feature request",
+                "support" to "Account or sync help",
+                "performance" to "Performance issue",
+                "feedback" to "General feedback",
+            )
+        }
         var category by remember { mutableStateOf("feedback") }
+        var categoryMenuOpen by remember { mutableStateOf(false) }
         var subject by remember { mutableStateOf("") }
         var message by remember { mutableStateOf("") }
         var submitting by remember { mutableStateOf(false) }
@@ -269,19 +284,45 @@ fun HelpScreen(
                         )
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    ) {
                         CodexHintBox(
                             text = "Do not include passwords, PINs, recovery words, or bank numbers.",
                             isWarning = true,
                             icon = Icons.Rounded.WarningAmber,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("bug" to "Bug", "feature" to "Idea", "support" to "Help", "feedback" to "Note").forEach { (key, label) ->
-                                CodexPillChip(
-                                    text = label,
-                                    selected = category == key,
-                                    onClick = { category = key },
-                                )
+                        val selectedLabel = feedbackCategories.firstOrNull { it.first == category }?.second ?: "General feedback"
+                        ExposedDropdownMenuBox(
+                            expanded = categoryMenuOpen,
+                            onExpandedChange = { categoryMenuOpen = !categoryMenuOpen },
+                        ) {
+                            OutlinedTextField(
+                                value = selectedLabel,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Feedback type") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryMenuOpen) },
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                    .testTag("feedback_type_dropdown"),
+                            )
+                            ExposedDropdownMenu(
+                                expanded = categoryMenuOpen,
+                                onDismissRequest = { categoryMenuOpen = false },
+                            ) {
+                                feedbackCategories.forEach { (key, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            category = key
+                                            categoryMenuOpen = false
+                                        },
+                                    )
+                                }
                             }
                         }
                         OutlinedTextField(
@@ -289,13 +330,17 @@ fun HelpScreen(
                             onValueChange = { subject = it },
                             label = { Text("Subject (optional)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(13.dp),
                             modifier = Modifier.fillMaxWidth().testTag("feedback_subject_input"),
                         )
                         OutlinedTextField(
                             value = message,
                             onValueChange = { message = it; errorMsg = null },
-                            label = { Text("How can we help?") },
-                            minLines = 3,
+                            label = { Text("Tell us more") },
+                            placeholder = { Text("Describe what happened, what you expected, or share your idea...") },
+                            minLines = 6,
+                            maxLines = 12,
+                            shape = RoundedCornerShape(13.dp),
                             modifier = Modifier.fillMaxWidth().testTag("feedback_message_input"),
                         )
                         errorMsg?.let { err ->

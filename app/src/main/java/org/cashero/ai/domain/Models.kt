@@ -295,8 +295,17 @@ data class DailyQuote(
 )
 
 @Serializable
+data class BusinessProfile(
+    val name: String = "",
+    val email: String = "",
+    val address: String = "",
+    val paymentDetails: String = "",
+)
+
+@Serializable
 data class CasheroBackup(
     val version: Int = 2,
+    val moneySchemaVersion: Int = 1,
     val currency: String = "USD",
     val profile: String = "personal",
     val monthlyBudgetMinor: Long? = null,
@@ -315,6 +324,10 @@ data class CasheroBackup(
     val includeExpectedTaxIncome: Boolean = false,
     val emergencyFundMonthlyTargetMinor: Long = 0L,
     val categoryBudgets: Map<String, Long> = emptyMap(),
+    val budgetAlertThresholdPct: Int = 80,
+    val debtStrategy: String = "snowball",
+    val debtExtraMonthlyMinor: Long = 0L,
+    val businessProfile: BusinessProfile = BusinessProfile(),
     val debts: List<DebtAccount> = emptyList(),
 )
 
@@ -342,7 +355,6 @@ data class UserSettings(
     val hideBalances: Boolean = false,
     val pinHash: String = "",
     val pinSalt: String = "",
-    val recoveryPhraseHash: String = "",
     val taxReserveRate: Double = 0.0,
     val taxPaidMinor: Long = 0L,
     val includeExpectedTaxIncome: Boolean = false,

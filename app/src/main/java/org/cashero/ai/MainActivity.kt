@@ -33,7 +33,6 @@ import org.cashero.ai.ui.CasheroViewModel
 import org.cashero.ai.ui.MainAppScaffold
 import org.cashero.ai.ui.screens.AuthScreen
 import org.cashero.ai.ui.screens.PinSetupScreen
-import org.cashero.ai.ui.screens.RecoveryPhraseOverlay
 import org.cashero.ai.ui.screens.TermsAcceptanceScreen
 import org.cashero.ai.ui.theme.CasheroTheme
 
@@ -66,7 +65,6 @@ class MainActivity : FragmentActivity() {
             val launchAction by launchActionFlow.collectAsStateWithLifecycle()
             var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
             var showSignInOverlay by remember { mutableStateOf(false) }
-            var pendingMandatoryPhrase by remember { mutableStateOf<List<String>?>(null) }
             var unlockedForNewPinSession by remember { mutableStateOf(false) }
 
             DisposableEffect(Unit) {
@@ -132,22 +130,13 @@ class MainActivity : FragmentActivity() {
                                 }
                             },
                         )
-                    } else if (pendingMandatoryPhrase != null) {
-                        activeViewModel = null
-                        RecoveryPhraseOverlay(
-                            words = pendingMandatoryPhrase.orEmpty(),
-                            onConfirmed = {
-                                pendingMandatoryPhrase = null
-                                unlockedForNewPinSession = true
-                            },
-                        )
                     } else if (needsMandatoryPin) {
                         activeViewModel = null
                         PinSetupScreen(
-                            onPinCreated = { hash, salt, phrase, phraseHash, enableBio ->
-                                app.preferences.savePin(hash, salt, phraseHash)
+                            onPinCreated = { hash, salt, enableBio ->
+                                app.preferences.savePin(hash, salt)
                                 app.preferences.updateBiometricEnabled(enableBio)
-                                pendingMandatoryPhrase = phrase
+                                unlockedForNewPinSession = true
                             },
                         )
                     } else {

@@ -68,7 +68,7 @@ import org.cashero.ai.ui.theme.CasheroTheme
 @Composable
 fun PinSetupScreen(
     isResetFlow: Boolean = false,
-    onPinCreated: suspend (hash: String, salt: String, recoveryPhrase: List<String>, recoveryHash: String, enableBiometrics: Boolean) -> Unit,
+    onPinCreated: suspend (hash: String, salt: String, enableBiometrics: Boolean) -> Unit,
 ) {
     val c = CasheroTheme.colors
     val context = LocalContext.current
@@ -109,19 +109,15 @@ fun PinSetupScreen(
                 } else {
                     isSaving = true
                     scope.launch {
-                        val (hash, salt, phrase, phraseHash) = withContext(Dispatchers.Default) {
+                        val (hash, salt) = withContext(Dispatchers.Default) {
                             val generatedSalt = PinSecurity.generateSaltHex()
                             val hashedPin = PinSecurity.hashPin(next, generatedSalt)
-                            val generatedPhrase = PinSecurity.generateRecoveryPhrase()
-                            val hashedPhrase = PinSecurity.hashRecoveryPhrase(generatedPhrase.joinToString(" "))
-                            PinBundle(hashedPin, generatedSalt, generatedPhrase, hashedPhrase)
+                            hashedPin to generatedSalt
                         }
                         feedback.play(FeedbackEffect.SUCCESS)
                         onPinCreated(
                             hash,
                             salt,
-                            phrase,
-                            phraseHash,
                             enableBiometrics && biometricCapability == BiometricCapability.READY,
                         )
                         isSaving = false
@@ -308,15 +304,8 @@ fun PinSetupScreen(
 
             Spacer(Modifier.height(8.dp))
             CodexHintBox(
-                text = "Next you will save a 12-word recovery phrase in case you ever forget your PIN.",
+                text = "If you ever forget your PIN, tap Forgot PIN? on the lock screen to recover access using your account email.",
             )
         }
     }
 }
-
-private data class PinBundle(
-    val hash: String,
-    val salt: String,
-    val phrase: List<String>,
-    val phraseHash: String,
-)
