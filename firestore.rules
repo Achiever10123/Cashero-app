@@ -66,6 +66,12 @@ service cloud.firestore {
              isValidOptStr(data, 'paymentDetails', 300);
     }
 
+    function isValidAvatar(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.avatarBase64 is string && data.avatarBase64.size() >= 16 && data.avatarBase64.size() <= 160000 &&
+             data.mimeType is string && data.mimeType == 'image/jpeg';
+    }
+
     function isValidExpense(data, userId) {
       return data.userId is string && data.userId == userId &&
              data.amountMinor is int && data.amountMinor > 0 &&
@@ -185,20 +191,32 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      // Profile settings document
+      // Profile settings and synced avatar documents
       match /profile/{docId} {
         allow get: if isOwner(userId) && isValidId(docId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(docId) &&
-                         incoming().keys().hasAll(['userId', 'currency', 'profile', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'currency', 'profile', 'monthlyBudgetMinor', 'categoryBudgets', 'taxReserveRate', 'taxPaidMinor', 'includeExpectedTaxIncome', 'emergencyFundMonthlyTargetMinor', 'businessName', 'businessEmail', 'businessAddress', 'paymentDetails', 'createdAt', 'updatedAt']) &&
-                         isValidTimestampsCreate(incoming()) &&
-                         isValidSettings(incoming(), userId);
+        allow create: if isOwner(userId) && isValidId(docId) && (
+                         (docId == 'avatar' &&
+                          incoming().keys().hasAll(['userId', 'avatarBase64', 'mimeType', 'createdAt', 'updatedAt']) &&
+                          incoming().keys().hasOnly(['userId', 'avatarBase64', 'mimeType', 'createdAt', 'updatedAt']) &&
+                          isValidTimestampsCreate(incoming()) &&
+                          isValidAvatar(incoming(), userId)) ||
+                         (docId != 'avatar' &&
+                          incoming().keys().hasAll(['userId', 'currency', 'profile', 'createdAt', 'updatedAt']) &&
+                          incoming().keys().hasOnly(['userId', 'currency', 'profile', 'monthlyBudgetMinor', 'categoryBudgets', 'taxReserveRate', 'taxPaidMinor', 'includeExpectedTaxIncome', 'emergencyFundMonthlyTargetMinor', 'businessName', 'businessEmail', 'businessAddress', 'paymentDetails', 'createdAt', 'updatedAt']) &&
+                          isValidTimestampsCreate(incoming()) &&
+                          isValidSettings(incoming(), userId))
+                       );
         allow update: if isOwner(userId) && isValidId(docId) &&
-                         isValidSettings(incoming(), userId) &&
                          incoming().userId == existing().userId &&
-                         isValidTimestampsUpdate(incoming()) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'profile', 'monthlyBudgetMinor', 'categoryBudgets', 'taxReserveRate', 'taxPaidMinor', 'includeExpectedTaxIncome', 'emergencyFundMonthlyTargetMinor', 'businessName', 'businessEmail', 'businessAddress', 'paymentDetails', 'updatedAt']);
+                         isValidTimestampsUpdate(incoming()) && (
+                           (docId == 'avatar' &&
+                            isValidAvatar(incoming(), userId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['avatarBase64', 'mimeType', 'updatedAt'])) ||
+                           (docId != 'avatar' &&
+                            isValidSettings(incoming(), userId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'profile', 'monthlyBudgetMinor', 'categoryBudgets', 'taxReserveRate', 'taxPaidMinor', 'includeExpectedTaxIncome', 'emergencyFundMonthlyTargetMinor', 'businessName', 'businessEmail', 'businessAddress', 'paymentDetails', 'updatedAt']))
+                         );
         allow delete: if isOwner(userId) && isValidId(docId);
       }
 

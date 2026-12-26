@@ -210,3 +210,137 @@ test("Profile settings, goals, invoices, and terminal cancelled lock work as des
     })
   );
 });
+
+test("Profile avatar rules enforce ownership, MIME type, size bounds, and immutability", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = new Date(Date.now() - 5000);
+  const validBase64 = "A".repeat(128);
+  const updatedBase64 = "B".repeat(256);
+
+  // Unauthenticated access denied
+  await assertFails(
+    unauth.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").get()
+  );
+  await assertFails(
+    unauth.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").set({
+      userId: ALICE_UID,
+      avatarBase64: validBase64,
+      mimeType: "image/jpeg",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner create succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").set({
+      userId: ALICE_UID,
+      avatarBase64: validBase64,
+      mimeType: "image/jpeg",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner get succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").get()
+  );
+
+  // Cross-user get, update, and delete denied
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").get()
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      avatarBase64: updatedBase64,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").delete()
+  );
+
+  // Owner partial update succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      avatarBase64: updatedBase64,
+      mimeType: "image/jpeg",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid mimeType
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      mimeType: "image/png",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject too-short avatarBase64
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      avatarBase64: "short",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject oversized avatarBase64 (> 160000 chars)
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      avatarBase64: "C".repeat(160001),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject extra ghost field on update
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      avatarBase64: updatedBase64,
+      ghostField: "nope",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject immutable createdAt modification
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject immutable userId modification
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("avatar").delete()
+  );
+
+  // Settings doc in same profile collection still works
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("settings").set({
+      userId: ALICE_UID,
+      currency: "USD",
+      profile: "personal",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("profile").doc("settings").update({
+      currency: "EUR",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+

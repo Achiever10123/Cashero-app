@@ -143,6 +143,7 @@ class CasheroViewModel(
     private val _isUnlocked = MutableStateFlow(startUnlocked)
     private val _pinGateInitialized = MutableStateFlow(startUnlocked)
     private val _avatarBitmap = MutableStateFlow<Bitmap?>(null)
+    private var avatarSyncJob: Job? = null
     private val _dailyQuote = MutableStateFlow(QuoteService.randomFallback())
     private val _quoteLoading = MutableStateFlow(false)
     private val _quoteVisible = MutableStateFlow(true)
@@ -201,13 +202,30 @@ class CasheroViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             AppUpdateManager.cleanupOldUpdateApks(appContext)
         }
-        viewModelScope.launch {
-            val loadedAvatar = if (!userPhotoUrl.isNullOrBlank()) {
-                AvatarManager.fetchGoogleAvatarIfMissing(appContext, userId, userPhotoUrl)
-            } else {
-                AvatarManager.loadAvatarBitmap(appContext, userId)
+        avatarSyncJob = viewModelScope.launch {
+            val localAvatar = AvatarManager.loadAvatarBitmap(appContext, userId)
+            if (localAvatar != null) {
+                _avatarBitmap.value = localAvatar
             }
-            _avatarBitmap.value = loadedAvatar
+            if (!isGuest) {
+                val remoteBase64 = cloudSync.fetchAvatarBase64(userId).getOrNull()
+                if (!remoteBase64.isNullOrBlank()) {
+                    val syncedBitmap = AvatarManager.saveAvatarFromBase64(appContext, userId, remoteBase64)
+                    if (syncedBitmap != null) {
+                        _avatarBitmap.value = syncedBitmap
+                        return@launch
+                    }
+                }
+            }
+            if (localAvatar == null && !userPhotoUrl.isNullOrBlank()) {
+                val googleAvatar = AvatarManager.fetchGoogleAvatarIfMissing(appContext, userId, userPhotoUrl)
+                _avatarBitmap.value = googleAvatar
+                if (googleAvatar != null && !isGuest) {
+                    AvatarManager.encodeBitmapToBase64(googleAvatar)?.let { encoded ->
+                        cloudSync.pushAvatar(encoded)
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             preferences.settings.collect { s ->
@@ -778,12 +796,28 @@ class CasheroViewModel(
     }
 
     fun saveCustomAvatar(uri: Uri) {
+        avatarSyncJob?.cancel()
         viewModelScope.launch {
             AvatarManager.saveCustomAvatarFromUri(appContext, userId, uri)
                 .onSuccess { bitmap ->
                     _avatarBitmap.value = bitmap
                     feedbackEngine.play(FeedbackEffect.SUCCESS)
-                    emitMessage("Profile picture updated.")
+                    if (isGuest) {
+                        emitMessage("Profile picture updated on this device.")
+                    } else {
+                        val encoded = AvatarManager.encodeBitmapToBase64(bitmap)
+                        if (encoded == null) {
+                            emitMessage("Profile picture saved on this device.")
+                            return@onSuccess
+                        }
+                        cloudSync.pushAvatar(encoded)
+                            .onSuccess {
+                                emitMessage("Profile picture updated and synced to your account.")
+                            }
+                            .onFailure {
+                                emitMessage("Saved on this device. Cloud sync failed; try again later.")
+                            }
+                    }
                 }
                 .onFailure { err ->
                     feedbackEngine.play(FeedbackEffect.ERROR)
@@ -793,10 +827,14 @@ class CasheroViewModel(
     }
 
     fun removeCustomAvatar() {
+        avatarSyncJob?.cancel()
         viewModelScope.launch {
             AvatarManager.deleteAvatar(appContext, userId)
             _avatarBitmap.value = null
             feedbackEngine.play(FeedbackEffect.DELETE)
+            if (!isGuest) {
+                cloudSync.deleteAvatar()
+            }
             emitMessage("Profile picture removed.")
         }
     }

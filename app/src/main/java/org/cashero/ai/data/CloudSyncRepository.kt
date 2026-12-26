@@ -244,6 +244,38 @@ class CloudSyncRepository(context: Context) {
         )
     }
 
+    suspend fun pushAvatar(base64Jpeg: String): Result<Unit> {
+        if (!AvatarManager.isValidBase64Length(base64Jpeg.length)) {
+            return Result.failure(IllegalArgumentException("Avatar image exceeds allowed upload size."))
+        }
+        return upsertDoc(
+            collection = "profile",
+            docId = "avatar",
+            fields = mapOf(
+                "avatarBase64" to base64Jpeg,
+                "mimeType" to "image/jpeg",
+            ),
+        )
+    }
+
+    suspend fun fetchAvatarBase64(userId: String): Result<String?> {
+        val path = "users/$userId/profile/avatar"
+        return try {
+            val snap = col(userId, "profile").document("avatar").get().await()
+            if (!snap.exists()) return Result.success(null)
+            val data = snap.getString("avatarBase64")?.trim()?.takeIf {
+                AvatarManager.isValidBase64Length(it.length)
+            }
+            Result.success(data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.GET, path))
+        }
+    }
+
+    suspend fun deleteAvatar(): Result<Unit> = deleteDoc("profile", "avatar")
+
     suspend fun pushExpense(expense: Expense): Result<Unit> = upsertDoc(
         collection = "expenses",
         docId = expense.id,

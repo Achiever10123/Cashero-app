@@ -170,7 +170,11 @@ fun ProfileSettingsScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Photos are resized, metadata-stripped, and stored privately on your phone.",
+                    text = if (state.isGuest) {
+                        "Photos are resized, metadata-stripped, and stored privately on your phone."
+                    } else {
+                        "Photos are resized, metadata-stripped, and synced to your account automatically."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = c.textSecondary,
                 )

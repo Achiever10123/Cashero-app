@@ -100,6 +100,12 @@ class SecurityHardeningTest {
         assertTrue(AvatarManager.isSupportedImageHeader(jpegHeader))
         assertTrue(AvatarManager.isSupportedImageHeader(pngHeader))
         assertFalse(AvatarManager.isSupportedImageHeader(fakeText))
+
+        assertFalse(AvatarManager.isValidBase64Length(0))
+        assertFalse(AvatarManager.isValidBase64Length(15))
+        assertTrue(AvatarManager.isValidBase64Length(16))
+        assertTrue(AvatarManager.isValidBase64Length(AvatarManager.MAX_AVATAR_BASE64_LENGTH))
+        assertFalse(AvatarManager.isValidBase64Length(AvatarManager.MAX_AVATAR_BASE64_LENGTH + 1))
     }
 
     @Test

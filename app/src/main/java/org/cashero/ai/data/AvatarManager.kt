@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -32,6 +33,9 @@ object AvatarManager {
     private const val MAX_DIMENSION_PX = 4096
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 10_000
+    const val MAX_AVATAR_BASE64_LENGTH = 160_000
+
+    internal fun isValidBase64Length(length: Int): Boolean = length in 16..MAX_AVATAR_BASE64_LENGTH
 
     private val ALLOWED_MIME_TYPES = setOf("image/jpeg", "image/png", "image/webp")
     private val ALLOWED_GOOGLE_HOST_SUFFIXES = listOf(
@@ -147,6 +151,38 @@ object AvatarManager {
             } finally {
                 conn.disconnect()
             }
+        }.getOrNull()
+    }
+
+    suspend fun encodeBitmapToBase64(bitmap: Bitmap): String? = withContext(Dispatchers.Default) {
+        val qualities = listOf(82, 68, 52)
+        for (quality in qualities) {
+            val out = ByteArrayOutputStream()
+            val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (!ok) continue
+            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            if (isValidBase64Length(encoded.length)) {
+                return@withContext encoded
+            }
+        }
+        null
+    }
+
+    suspend fun saveAvatarFromBase64(
+        context: Context,
+        userId: String,
+        base64: String,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val cleaned = base64.trim()
+        if (!isValidBase64Length(cleaned.length)) return@withContext null
+        runCatching {
+            val bytes = Base64.decode(cleaned, Base64.DEFAULT)
+            if (bytes.size > MAX_REMOTE_BYTES || !isSupportedImageHeader(bytes)) {
+                return@runCatching null
+            }
+            val sanitized = decodeCropAndScale(bytes) ?: return@runCatching null
+            writeSanitizedJpeg(context, userId, sanitized)
+            sanitized
         }.getOrNull()
     }
 

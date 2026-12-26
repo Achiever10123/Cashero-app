@@ -19,6 +19,19 @@
       },
       "required": ["userId", "currency", "profile", "createdAt", "updatedAt"]
     },
+    "UserAvatar": {
+      "title": "User Avatar",
+      "description": "Synced sanitized 256x256 JPEG profile picture encoded as Base64 for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "avatarBase64": { "type": "string", "description": "Base64-encoded sanitized JPEG bytes (16..160000 chars)." },
+        "mimeType": { "type": "string", "enum": ["image/jpeg"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "avatarBase64", "mimeType", "createdAt", "updatedAt"]
+    },
     "Expense": {
       "title": "Expense",
       "description": "A user-recorded spending transaction.",
