@@ -132,7 +132,20 @@ object PdfStatementParser {
             ) {
                 val refreshed = forceRefreshAppCheckToken()
                 if (refreshed.isSuccess) {
-                    return block()
+                    return try {
+                        block()
+                    } catch (retryErr: Exception) {
+                        throw IllegalStateException(
+                            "${retryErr.message.orEmpty().ifBlank { msg }}. A fresh token was issued, so the Firebase backend rejected it.",
+                            retryErr,
+                        )
+                    }
+                } else {
+                    val refreshErr = refreshed.exceptionOrNull()
+                    throw IllegalStateException(
+                        "${msg.ifBlank { "Firebase App Check token is invalid." }} Token refresh failed: ${refreshErr?.javaClass?.simpleName}: ${refreshErr?.message.orEmpty().ifBlank { "unknown" }}",
+                        e,
+                    )
                 }
             }
             throw e

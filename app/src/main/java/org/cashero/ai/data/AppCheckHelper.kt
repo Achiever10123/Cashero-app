@@ -25,6 +25,13 @@ private const val MAX_DEBUG_TOKEN_LENGTH = 256
 var activeAppCheckModeLabel: String = "uninitialized"
     private set
 
+@Volatile
+var lastAppCheckTokenError: String? = null
+    private set
+
+@Volatile
+private var installedProviderKey: String? = null
+
 internal enum class AppCheckProviderMode {
     DEBUG,
     RECAPTCHA,
@@ -60,9 +67,19 @@ fun hasAppCheckDebugTokenExtra(intent: Intent?): Boolean =
 
 suspend fun forceRefreshAppCheckToken(): Result<String> = runCatching {
     val tokenResult = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
-    tokenResult.token
+    val token = tokenResult.token
+    if (token.isBlank()) {
+        throw IllegalStateException("App Check returned an empty token.")
+    }
+    lastAppCheckTokenError = null
+    token
 }.onFailure { err ->
-    Log.w(TAG, "Forced App Check token refresh failed (mode=$activeAppCheckModeLabel): ${err.message}", err)
+    val detail = listOfNotNull(
+        err::class.java.simpleName.takeIf { it.isNotBlank() },
+        err.message?.trim()?.takeIf { it.isNotBlank() },
+    ).joinToString(": ").ifBlank { "Unknown App Check token error" }
+    lastAppCheckTokenError = detail
+    Log.w(TAG, "Forced App Check token refresh failed (mode=$activeAppCheckModeLabel): $detail", err)
 }
 
 fun configureAppCheck(context: Context, intent: Intent?) {
@@ -112,6 +129,15 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             hasUsableRecaptchaKey = usableRecaptcha,
         )
 
+        val providerKey = when (mode) {
+            AppCheckProviderMode.DEBUG -> "debug:${intentDebugToken.orEmpty()}:$hasPersistedIntentDebugToken"
+            AppCheckProviderMode.RECAPTCHA -> "recaptcha:$siteKey"
+            AppCheckProviderMode.NONE -> "none"
+        }
+        if (installedProviderKey == providerKey) {
+            return
+        }
+
         val appCheck = FirebaseAppCheck.getInstance()
         when (mode) {
             AppCheckProviderMode.DEBUG -> {
@@ -125,6 +151,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     DebugAppCheckProviderFactory.getInstance()
                 )
                 appCheck.setTokenAutoRefreshEnabled(true)
+                installedProviderKey = providerKey
+                lastAppCheckTokenError = null
                 Log.d(TAG, "DebugAppCheckProviderFactory installed (mode=$activeAppCheckModeLabel).")
             }
 
@@ -138,16 +166,20 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                 )
                 appCheck.setTokenAutoRefreshEnabled(true)
+                installedProviderKey = providerKey
+                lastAppCheckTokenError = null
                 Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
             }
 
             AppCheckProviderMode.NONE -> {
                 activeAppCheckModeLabel = "none"
+                installedProviderKey = providerKey
                 Log.e(TAG, "recaptcha_site_key string resource missing, blank, or placeholder.")
             }
         }
     } catch (e: Exception) {
         activeAppCheckModeLabel = "error"
+        lastAppCheckTokenError = "${e::class.java.simpleName}: ${e.message.orEmpty()}"
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }

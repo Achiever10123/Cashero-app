@@ -1741,6 +1741,7 @@ class CasheroViewModel(
             _lastFailedPrompt.value = null
             _aiLoading.value = true
             trackEvent("ai_chat_sent", screen = "intelligence")
+            var tokenRefreshOutcome: String? = null
             try {
                 val snapshot = uiState.value
                 val result = try {
@@ -1758,14 +1759,22 @@ class CasheroViewModel(
                     val causeMsg = e.cause?.message.orEmpty()
                     val isAppCheck = msg.contains("app check", ignoreCase = true) ||
                         causeMsg.contains("app check", ignoreCase = true)
-                    if (isAppCheck && forceRefreshAppCheckToken().isSuccess) {
-                        geminiAi.chat(
-                            userMessage = trimmed,
-                            history = snapshot.workspace.assistantMessages,
-                            workspace = snapshot.workspace,
-                            settings = snapshot.settings,
-                            activeMonthKey = snapshot.activeMonthKey,
-                        )
+                    if (isAppCheck) {
+                        val refresh = forceRefreshAppCheckToken()
+                        if (refresh.isSuccess) {
+                            tokenRefreshOutcome = "A fresh token was issued, so the Firebase backend rejected it."
+                            geminiAi.chat(
+                                userMessage = trimmed,
+                                history = snapshot.workspace.assistantMessages,
+                                workspace = snapshot.workspace,
+                                settings = snapshot.settings,
+                                activeMonthKey = snapshot.activeMonthKey,
+                            )
+                        } else {
+                            val refreshErr = refresh.exceptionOrNull()
+                            tokenRefreshOutcome = "Token refresh failed: ${refreshErr?.javaClass?.simpleName}: ${refreshErr?.message.orEmpty().ifBlank { "unknown" }}"
+                            throw e
+                        }
                     } else {
                         throw e
                     }
@@ -1799,8 +1808,15 @@ class CasheroViewModel(
                     else -> ""
                 }
                 _aiError.value = when {
-                    detail.contains("app check", ignoreCase = true) ->
-                        "App Check rejected the AI request (mode: $activeAppCheckModeLabel): $detail"
+                    detail.contains("app check", ignoreCase = true) -> {
+                        val extra = tokenRefreshOutcome
+                            ?: org.cashero.ai.data.lastAppCheckTokenError?.let { "Token refresh failed: $it" }
+                        if (!extra.isNullOrBlank()) {
+                            "App Check rejected the AI request (mode: $activeAppCheckModeLabel): $detail. $extra"
+                        } else {
+                            "App Check rejected the AI request (mode: $activeAppCheckModeLabel): $detail"
+                        }
+                    }
                     rawMsg.contains("something unexpected", ignoreCase = true) && causeMsg.isNotBlank() ->
                         "Ask AI hit a snag: $causeMsg. Please tap Retry."
                     rawMsg.contains("something unexpected", ignoreCase = true) ->
