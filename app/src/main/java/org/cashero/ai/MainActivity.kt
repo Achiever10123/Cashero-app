@@ -28,6 +28,7 @@ import org.cashero.ai.data.CloudSyncRepository
 import org.cashero.ai.data.GUEST_USER_ID
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.configureAppCheck
+import org.cashero.ai.data.hasAppCheckDebugTokenExtra
 import org.cashero.ai.domain.LegalDocuments
 import org.cashero.ai.ui.CasheroViewModel
 import org.cashero.ai.ui.MainAppScaffold
@@ -180,6 +181,9 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (hasAppCheckDebugTokenExtra(intent)) {
+            configureAppCheck(this, intent)
+        }
         captureLaunchAction(intent)
     }
 

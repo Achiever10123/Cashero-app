@@ -1736,6 +1736,9 @@ class CasheroViewModel(
                 val rawMsg = e.message.orEmpty().trim()
                 val causeMsg = e.cause?.message.orEmpty().trim()
                 _aiError.value = when {
+                    rawMsg.contains("app check", ignoreCase = true) ||
+                        causeMsg.contains("app check", ignoreCase = true) ->
+                        "Firebase App Check token is invalid. Update to the latest app version and check your internet connection. If running a custom local debug build, register its App Check debug token in Firebase Console."
                     rawMsg.contains("something unexpected", ignoreCase = true) && causeMsg.isNotBlank() ->
                         "Chat AI hit a snag: $causeMsg. Please tap Retry."
                     rawMsg.contains("something unexpected", ignoreCase = true) ->
