@@ -445,6 +445,8 @@ class CloudSyncRepository(context: Context) {
         )
     )
 
+    suspend fun deleteIncomeRecord(id: String): Result<Unit> = deleteDoc("income", id)
+
     suspend fun pushFundTransaction(tx: FundTransaction): Result<Unit> = upsertDoc(
         collection = "funds",
         docId = tx.id,

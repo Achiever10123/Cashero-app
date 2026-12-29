@@ -27,6 +27,7 @@ data class StatementCreditRow(
     val description: String,
     val wallet: String,
     val suggestedClassification: CreditClassification,
+    val suggestedSourceName: String = "",
 )
 
 data class CsvImportResult(
@@ -207,6 +208,7 @@ object CsvAndBackupUtils {
                 val parsedCredit = parseFlexibleAmount(rawCreditAmount, accountCurrency)
                 if (parsedDate != null && parsedCredit != null && parsedCredit != 0L) {
                     val suggested = suggestCreditClassification(note, type)
+                    val cleanSource = suggestCreditSourceName(note)
                     credits += StatementCreditRow(
                         id = FinanceEngine.newId(),
                         date = parsedDate,
@@ -214,6 +216,7 @@ object CsvAndBackupUtils {
                         description = note.ifBlank { "Incoming transaction" },
                         wallet = wallet,
                         suggestedClassification = suggested,
+                        suggestedSourceName = cleanSource,
                     )
                     ignored++
                 } else {
@@ -270,12 +273,21 @@ object CsvAndBackupUtils {
         val text = "$type $description".lowercase()
         return when {
             Regex("salary|payroll|wage|stipend").containsMatchIn(text) -> CreditClassification.SALARY
-            Regex("invoice|client|freelance|gig|payout|upwork|fiverr|contract").containsMatchIn(text) -> CreditClassification.FREELANCE_INCOME
+            Regex("invoice|client|freelance|gig|payout|upwork|fiverr|contract|stripe|payoneer|wise|remote|deel").containsMatchIn(text) -> CreditClassification.FREELANCE_INCOME
             Regex("refund|reversal|cashback|chargeback|returned").containsMatchIn(text) -> CreditClassification.REFUND
             Regex("transfer|self|own account|wallet top|savings move").containsMatchIn(text) -> CreditClassification.PERSONAL_TRANSFER
             Regex("split|repay|friend|owe|lunch back").containsMatchIn(text) -> CreditClassification.FRIEND_REPAYMENT
             else -> CreditClassification.IGNORE
         }
+    }
+
+    internal fun suggestCreditSourceName(description: String): String {
+        val cleaned = description
+            .replace(Regex("^(NIP|NIBSS|ACH|WIRE|TRF|TRANSFER|CREDIT|CR|DEP|DEPOSIT|DIRECT DEP(?:OSIT)?|POS|WEB|MOBILE|FIP)[\\s/:\\-]+", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^(FROM|BY|REF)[:\\s\\-]+", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+        return cleaned.take(60)
     }
 
     private fun parseCsvLine(line: String, delimiter: Char): List<String> {

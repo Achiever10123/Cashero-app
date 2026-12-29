@@ -298,6 +298,7 @@ data class StatementCreditDraft(
     val description: String,
     val wallet: String,
     val classification: CreditClassification,
+    val sourceName: String = "",
 )
 
 enum class BudgetPaceStatus(val label: String) {

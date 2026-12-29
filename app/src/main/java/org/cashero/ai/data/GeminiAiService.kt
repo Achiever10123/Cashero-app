@@ -86,6 +86,32 @@ data class ReceiptScanResult(
     val note: String = "",
 )
 
+@Serializable
+data class PdfStatementDebitItem(
+    val date: String = "",
+    val amountMinor: Long = 0L,
+    val description: String = "",
+    val category: String = "Other",
+    val wallet: String = "Bank",
+)
+
+@Serializable
+data class PdfStatementCreditItem(
+    val date: String = "",
+    val amountMinor: Long = 0L,
+    val description: String = "",
+    val sourceName: String = "",
+    val classification: String = "freelance_income",
+    val wallet: String = "Bank",
+)
+
+@Serializable
+data class PdfStatementResult(
+    val currency: String = "",
+    val debits: List<PdfStatementDebitItem> = emptyList(),
+    val credits: List<PdfStatementCreditItem> = emptyList(),
+)
+
 class GeminiAiService {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -109,15 +135,15 @@ class GeminiAiService {
     private val chatSystemInstruction = content {
         text(
             """
-            You are Cashero Intelligence, the sharp, friendly financial assistant with a light sense of humor inside Cashero AI.
+            You are Cashero AI, the sharp, friendly financial assistant with a light sense of humor inside Cashero AI.
             Always respond strictly in the required JSON schema.
             Rules:
             - Casual greetings ("hi", "hello", "hey"): greet warmly, share 1 concise live insight from the user's real numbers (spending, budget remaining, top category, or goal progress), and suggest 2-3 quick things they can ask.
             - Light humor: keep tone upbeat, warm, and witty (gentle jokes about coffee or delivery runs are fine), never harsh or sarcastic, no emojis, no em dashes.
-            - Natural language parsing: understand shorthand like "coffee 4.50", "paid 25 for uber yesterday", "lunch split 3 ways 90 total" (compute user's share: 30), "cap food at 400", "save 50 for laptop", "got paid 1200 client design", and relative dates ("today", "yesterday", "2 days ago").
-            - Whenever the user asks to log an expense, record income, set monthly budget, set category budget limit, create a goal, or add to a goal, set hasAction=true and populate actionType and amountMinor in exact minor units (x100 for 2-decimal currencies, x1 for JPY). Otherwise set hasAction=false.
+            - Natural language parsing: understand shorthand like "coffee 4.50", "paid 25 for uber yesterday", "lunch split 3 ways 90 total" (compute user's share: 30), "cap food at 400", "save 50 for laptop", "got paid 1200 client design", "add 300 dollars to payout dec", and relative dates ("today", "yesterday", "2 days ago").
+            - Whenever the user asks to log an expense, record income or payout, set monthly budget, set category budget limit, create a goal, or add to a goal, set hasAction=true and populate actionType and amountMinor in exact minor units (x100 for 2-decimal currencies, x1 for JPY). Otherwise set hasAction=false.
             - Infer the closest category label from: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other.
-            - Never claim a record is already saved; tell them to tap Approve below.
+            - Never claim a record is already saved; tell them to tap Confirm below.
             - Keep replies concise, scannable, and grounded only in the provided snapshot (no filler).
             """.trimIndent()
         )
@@ -265,6 +291,132 @@ class GeminiAiService {
             category = ExpenseCategory.fromLabel(parsed.category).label,
             note = parsed.note.ifBlank { parsed.merchant }.trim(),
         )
+    }
+
+    private val statementSchema = Schema.obj(
+        properties = mapOf(
+            "currency" to Schema.string("3-letter ISO currency code detected from the statement (e.g. NGN, USD, EUR, GBP)."),
+            "debits" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "date" to Schema.string("Transaction date in YYYY-MM-DD format."),
+                        "amountMinor" to Schema.integer("Positive amount in minor units (x100 for USD/NGN/EUR/GBP/INR, x1 for JPY)."),
+                        "description" to Schema.string("Short merchant/narration text."),
+                        "category" to Schema.string("Best match: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other."),
+                        "wallet" to Schema.string("Bank or Card."),
+                    ),
+                    optionalProperties = listOf("category", "wallet"),
+                ),
+                description = "All outgoing debit/withdrawal/expense transactions.",
+            ),
+            "credits" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "date" to Schema.string("Transaction date in YYYY-MM-DD format."),
+                        "amountMinor" to Schema.integer("Positive incoming amount in minor units (x100 for 2-decimal currencies, x1 for JPY)."),
+                        "description" to Schema.string("Original narration/description of the incoming credit."),
+                        "sourceName" to Schema.string("Clean short name of who sent the money or the income stream (e.g. Upwork, Acme Ltd, Employer Payroll)."),
+                        "classification" to Schema.enumeration(
+                            values = listOf("salary", "freelance_income", "refund", "personal_transfer", "friend_repayment", "ignore"),
+                            description = "Best guess for what this incoming credit is.",
+                        ),
+                        "wallet" to Schema.string("Bank or Card."),
+                    ),
+                    optionalProperties = listOf("sourceName", "classification", "wallet"),
+                ),
+                description = "ALL incoming credit/deposit transactions so freelancers can name each stream and add them to monthly payouts.",
+            ),
+        ),
+        optionalProperties = listOf("currency"),
+    )
+
+    private val statementPrimaryModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = COMPLEX_MODEL,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = statementSchema
+                maxOutputTokens = 8192
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            },
+        )
+    }
+
+    private val statementFallbackModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FAST_CHAT_MODEL,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = statementSchema
+                maxOutputTokens = 8192
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            },
+        )
+    }
+
+    private fun statementConversionPrompt(defaultCurrency: String, contextNote: String): String =
+        """
+        Convert this bank statement into clean structured JSON following the schema.
+        Rules:
+        - Extract EVERY outgoing debit/withdrawal into `debits` and EVERY incoming credit/deposit into `credits`.
+        - Do NOT include opening/closing balance summary lines, headers, or footers as transactions.
+        - Convert dates strictly to YYYY-MM-DD.
+        - Return positive `amountMinor` integers in exact minor units (multiply by 100 for 2-decimal currencies like NGN, USD, EUR, GBP, CAD, AUD, INR; multiply by 1 for JPY).
+        - For each credit, set a clean human-readable `sourceName` (sender, client, platform, or employer name without noisy bank prefixes like NIP/TRF/ACH).
+        - Default currency if not shown: $defaultCurrency.
+        $contextNote
+        """.trimIndent()
+
+    suspend fun parseBankStatementPdf(pdfBytes: ByteArray, defaultCurrency: String): PdfStatementResult {
+        val input = content {
+            inlineData(pdfBytes, "application/pdf")
+            text(statementConversionPrompt(defaultCurrency, "Parse every transaction row accurately across the statement."))
+        }
+        return runStatementExtraction(input, defaultCurrency)
+    }
+
+    suspend fun parseBankStatementPages(
+        pageBitmaps: List<Bitmap>,
+        defaultCurrency: String,
+        batchLabel: String,
+    ): PdfStatementResult {
+        val input = content {
+            pageBitmaps.forEach { bmp ->
+                image(scaleDownBitmap(bmp, 1280))
+            }
+            text(
+                statementConversionPrompt(
+                    defaultCurrency,
+                    "These are rendered pages ($batchLabel) of a large bank statement PDF. Extract every transaction visible on these pages only.",
+                )
+            )
+        }
+        return runStatementExtraction(input, defaultCurrency)
+    }
+
+    private suspend fun runStatementExtraction(
+        input: com.google.firebase.ai.type.Content,
+        defaultCurrency: String,
+    ): PdfStatementResult {
+        val raw = try {
+            streamModel(statementPrimaryModel, input, 35_000L, null)
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Statement primary model timed out; failing over to $FAST_CHAT_MODEL", e)
+            streamModel(statementFallbackModel, input, 40_000L, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!shouldFailover(e)) throw e
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Statement primary model failed; failing over to $FAST_CHAT_MODEL", e)
+            streamModel(statementFallbackModel, input, 40_000L, null)
+        }
+        if (raw.isBlank()) {
+            throw IllegalStateException("AI could not read transactions from this PDF.")
+        }
+        val parsed = json.decodeFromString<PdfStatementResult>(raw)
+        return parsed.copy(currency = parsed.currency.ifBlank { defaultCurrency }.uppercase())
     }
 
     private fun scaleDownBitmap(src: Bitmap, maxDim: Int): Bitmap {

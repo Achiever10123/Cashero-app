@@ -38,11 +38,14 @@ import org.cashero.ai.data.FeedbackEngine
 import org.cashero.ai.data.FeedbackSubmission
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.NotificationHelper
+import org.cashero.ai.data.PdfStatementParser
 import org.cashero.ai.data.PreferencesRepository
 import org.cashero.ai.data.QuoteService
 import org.cashero.ai.data.ReceiptScanResult
 import org.cashero.ai.data.UpdateCheckResult
 import org.cashero.ai.data.UpdateDownloadState
+import org.cashero.ai.data.activeAppCheckModeLabel
+import org.cashero.ai.data.forceRefreshAppCheckToken
 import org.cashero.ai.widget.CasheroSummaryWidget
 import org.cashero.ai.domain.AppNotification
 import org.cashero.ai.domain.AssistantMessage
@@ -51,6 +54,7 @@ import org.cashero.ai.domain.BackupPreviewSummary
 import org.cashero.ai.domain.CasheroBackup
 import org.cashero.ai.domain.Client
 import org.cashero.ai.domain.CsvAndBackupUtils
+import org.cashero.ai.domain.CsvImportResult
 import org.cashero.ai.domain.DailyQuote
 import org.cashero.ai.domain.DebtAccount
 import org.cashero.ai.domain.DebtStrategy
@@ -89,6 +93,7 @@ data class PendingCsvImportState(
     val sampleErrors: List<String>,
     val expenseDrafts: List<org.cashero.ai.domain.StatementExpenseDraft> = emptyList(),
     val creditDrafts: List<org.cashero.ai.domain.StatementCreditDraft> = emptyList(),
+    val sourceLabel: String = "CSV",
 )
 
 data class CasheroUiState(
@@ -181,6 +186,10 @@ class CasheroViewModel(
     val pendingRestore: StateFlow<PendingRestoreState?> = _pendingRestore
     private val _pendingCsvImport = MutableStateFlow<PendingCsvImportState?>(null)
     val pendingCsvImport: StateFlow<PendingCsvImportState?> = _pendingCsvImport
+    private val _statementImportLoading = MutableStateFlow(false)
+    val statementImportLoading: StateFlow<Boolean> = _statementImportLoading
+    private val _statementImportStatus = MutableStateFlow("")
+    val statementImportStatus: StateFlow<String> = _statementImportStatus
     private val recurringLogInFlight = mutableSetOf<String>()
 
     private var lastAlertedPeriodKey: String = ""
@@ -1397,21 +1406,33 @@ class CasheroViewModel(
         }
         viewModelScope.launch {
             val demo = isDemo()
-            val existing = uiState.value.workspace.payouts.firstOrNull {
-                it.year == year && it.month == zeroBasedMonth
-            }
+            val cleanNote = note.trim()
             val payout = Payout(
-                id = existing?.id ?: FinanceEngine.newId(),
+                id = FinanceEngine.newId(),
                 year = year,
                 month = zeroBasedMonth.coerceIn(0, 11),
                 amountMinor = amountMinor,
                 currency = curr,
-                note = note.trim(),
+                note = cleanNote,
                 demo = demo,
             )
             repository.savePayout(payout, demo)
             mirrorToCloud(demo) { cloudSync.pushPayout(payout) }
-            emitMessage("Payout saved for ${MoneyUtils.monthShortName(zeroBasedMonth)} $year.")
+            if (cleanNote.isNotBlank()) {
+                val existingStream = uiState.value.workspace.incomeStreams.firstOrNull {
+                    it.name.equals(cleanNote, ignoreCase = true)
+                }
+                if (existingStream == null) {
+                    val stream = IncomeStream(
+                        id = FinanceEngine.newId(),
+                        name = cleanNote.take(80),
+                        type = "Contract",
+                    )
+                    repository.saveIncomeStream(stream, demo)
+                    mirrorToCloud(demo) { cloudSync.pushStream(stream) }
+                }
+            }
+            emitMessage("Added to ${MoneyUtils.monthShortName(zeroBasedMonth)} $year payout total.")
         }
     }
 
@@ -1421,6 +1442,15 @@ class CasheroViewModel(
             repository.deletePayout(id, demo)
             mirrorToCloud(demo) { cloudSync.deletePayout(id) }
             emitMessage("Payout removed.")
+        }
+    }
+
+    fun deleteIncomeRecord(id: String) {
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.deleteIncomeRecord(id, demo)
+            mirrorToCloud(demo) { cloudSync.deleteIncomeRecord(id) }
+            emitMessage("Income stream entry removed.")
         }
     }
 
@@ -1713,13 +1743,33 @@ class CasheroViewModel(
             trackEvent("ai_chat_sent", screen = "intelligence")
             try {
                 val snapshot = uiState.value
-                val result = geminiAi.chat(
-                    userMessage = trimmed,
-                    history = snapshot.workspace.assistantMessages,
-                    workspace = snapshot.workspace,
-                    settings = snapshot.settings,
-                    activeMonthKey = snapshot.activeMonthKey,
-                )
+                val result = try {
+                    geminiAi.chat(
+                        userMessage = trimmed,
+                        history = snapshot.workspace.assistantMessages,
+                        workspace = snapshot.workspace,
+                        settings = snapshot.settings,
+                        activeMonthKey = snapshot.activeMonthKey,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = e.message.orEmpty()
+                    val causeMsg = e.cause?.message.orEmpty()
+                    val isAppCheck = msg.contains("app check", ignoreCase = true) ||
+                        causeMsg.contains("app check", ignoreCase = true)
+                    if (isAppCheck && forceRefreshAppCheckToken().isSuccess) {
+                        geminiAi.chat(
+                            userMessage = trimmed,
+                            history = snapshot.workspace.assistantMessages,
+                            workspace = snapshot.workspace,
+                            settings = snapshot.settings,
+                            activeMonthKey = snapshot.activeMonthKey,
+                        )
+                    } else {
+                        throw e
+                    }
+                }
                 val reply = AssistantMessage(
                     id = FinanceEngine.newId(),
                     isUser = false,
@@ -1729,24 +1779,34 @@ class CasheroViewModel(
                 )
                 repository.saveAssistantMessage(reply, demo)
             } catch (e: TimeoutCancellationException) {
-                _aiError.value = "Gemini took too long to respond. Please tap retry."
+                _aiError.value = "Ask AI took too long to respond. Please tap retry."
                 _lastFailedPrompt.value = trimmed
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("CasheroViewModel", "Chat AI failed [${e::class.java.simpleName}]: ${e.message} cause=${e.cause?.message}", e)
+                Log.e(
+                    "CasheroViewModel",
+                    "Ask AI failed (appCheckMode=$activeAppCheckModeLabel) [${e::class.java.simpleName}]: ${e.message} cause=${e.cause?.message}",
+                    e,
+                )
                 val rawMsg = e.message.orEmpty().trim()
                 val causeMsg = e.cause?.message.orEmpty().trim()
-                _aiError.value = when {
-                    rawMsg.contains("app check", ignoreCase = true) ||
-                        causeMsg.contains("app check", ignoreCase = true) ->
-                        "Firebase App Check token is invalid. Update to the latest app version and check your internet connection. If running a custom local debug build, register its App Check debug token in Firebase Console."
-                    rawMsg.contains("something unexpected", ignoreCase = true) && causeMsg.isNotBlank() ->
-                        "Chat AI hit a snag: $causeMsg. Please tap Retry."
-                    rawMsg.contains("something unexpected", ignoreCase = true) ->
-                        "Chat AI could not process that response right now. Please tap Retry."
+                val detail = when {
+                    rawMsg.isNotBlank() && causeMsg.isNotBlank() && !rawMsg.contains(causeMsg, ignoreCase = true) ->
+                        "$rawMsg ($causeMsg)"
                     rawMsg.isNotBlank() -> rawMsg
-                    else -> "Unable to reach Gemini right now. Please try again."
+                    causeMsg.isNotBlank() -> causeMsg
+                    else -> ""
+                }
+                _aiError.value = when {
+                    detail.contains("app check", ignoreCase = true) ->
+                        "App Check rejected the AI request (mode: $activeAppCheckModeLabel): $detail"
+                    rawMsg.contains("something unexpected", ignoreCase = true) && causeMsg.isNotBlank() ->
+                        "Ask AI hit a snag: $causeMsg. Please tap Retry."
+                    rawMsg.contains("something unexpected", ignoreCase = true) ->
+                        "Ask AI could not process that response right now. Please tap Retry."
+                    detail.isNotBlank() -> detail
+                    else -> "Unable to reach Ask AI right now. Please try again."
                 }
                 _lastFailedPrompt.value = trimmed
             } finally {
@@ -1785,7 +1845,7 @@ class CasheroViewModel(
                     )
                     repository.saveExpense(expense, demo)
                     mirrorToCloud(demo) { cloudSync.pushExpense(expense) }
-                    emitMessage("Expense added from Cashero Intelligence.")
+                    emitMessage("Expense added from Ask AI.")
                 }
                 "income" -> {
                     val rec = IncomeRecord(
@@ -1854,7 +1914,7 @@ class CasheroViewModel(
             _lastCheckin.value = null
             _lastAnalysisSummary.value = null
             _lastCheckinSummary.value = null
-            emitMessage("Saved intelligence history cleared.")
+            emitMessage("Saved AI chat history cleared.")
         }
     }
 
@@ -2103,7 +2163,51 @@ class CasheroViewModel(
         viewModelScope.launch { repository.clearNotifications(isDemo()) }
     }
 
-    // ─── CSV Import / JSON Backup Restore (with Interactive Review) ─────
+    // ─── PDF / CSV Bank Statement Import (with AI JSON conversion & Review) ─────
+    fun importPdfStatement(uri: Uri) {
+        if (isDemo()) {
+            emitMessage("Exit demo mode before importing a bank statement.")
+            return
+        }
+        if (_statementImportLoading.value) return
+        viewModelScope.launch {
+            _statementImportLoading.value = true
+            _statementImportStatus.value = "Preparing PDF bank statement..."
+            try {
+                val result = PdfStatementParser.parsePdfUri(
+                    context = appContext,
+                    uri = uri,
+                    defaultCurrency = currency(),
+                    geminiAi = geminiAi,
+                    onProgress = { status -> _statementImportStatus.value = status },
+                )
+                if (result.expenses.isEmpty() && result.credits.isEmpty()) {
+                    emitMessage(result.errors.firstOrNull() ?: "No transactions found in this PDF statement.")
+                    return@launch
+                }
+                stageImportResult(result, sourceLabel = "PDF (AI JSON)")
+            } catch (e: TimeoutCancellationException) {
+                emitMessage("AI PDF conversion timed out. Try a shorter date range and retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("CasheroViewModel", "PDF statement import failed [${e::class.java.simpleName}]: ${e.message}", e)
+                val msg = e.message.orEmpty().trim()
+                emitMessage(
+                    when {
+                        msg.contains("app check", ignoreCase = true) ->
+                            "AI PDF parsing blocked by App Check (mode: $activeAppCheckModeLabel): $msg"
+                        msg.isNotBlank() -> "PDF import failed: $msg"
+                        else -> "Could not parse this PDF statement right now. Please try again."
+                    }
+                )
+            } finally {
+                _statementImportLoading.value = false
+                _statementImportStatus.value = ""
+            }
+        }
+    }
+
     fun stageCsvImport(csvContent: String) {
         if (isDemo()) {
             emitMessage("Exit demo mode before importing a bank statement.")
@@ -2115,46 +2219,55 @@ class CasheroViewModel(
                 emitMessage(result.errors.firstOrNull() ?: "No valid transactions found in CSV.")
                 return@launch
             }
-            val existingKeys = uiState.value.workspace.expenses.map {
-                val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
-                "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey"
-            }.toSet()
-            val expenseDrafts = result.expenses.map { exp ->
-                val walletKey = exp.wallet.trim().lowercase().ifBlank { "cash" }
-                val key = "${exp.date}|${exp.amountMinor}|${exp.category.lowercase()}|${exp.note.trim().lowercase()}|$walletKey"
-                val isDup = key in existingKeys
-                val isUncertain = exp.id in result.uncertainExpenseIds
-                org.cashero.ai.domain.StatementExpenseDraft(
-                    id = exp.id,
-                    expense = exp,
-                    isDuplicate = isDup,
-                    isUncertainCategory = isUncertain,
-                    included = !isDup,
-                )
-            }
-            val creditDrafts = result.credits.map { credit ->
-                org.cashero.ai.domain.StatementCreditDraft(
-                    id = credit.id,
-                    date = credit.date,
-                    amountMinor = credit.amountMinor,
-                    description = credit.description,
-                    wallet = credit.wallet,
-                    classification = credit.suggestedClassification,
-                )
-            }
-            val unique = expenseDrafts.filter { !it.isDuplicate }.map { it.expense }
-            val duplicates = expenseDrafts.count { it.isDuplicate }
-            _pendingCsvImport.value = PendingCsvImportState(
-                totalParsed = result.expenses.size + result.credits.size,
-                toAdd = unique,
-                duplicateCount = duplicates,
-                ignoredCredits = result.credits.size,
-                errorCount = result.errors.size,
-                sampleErrors = result.errors.take(6),
-                expenseDrafts = expenseDrafts,
-                creditDrafts = creditDrafts,
+            stageImportResult(result, sourceLabel = "CSV")
+        }
+    }
+
+    private fun stageImportResult(result: CsvImportResult, sourceLabel: String) {
+        val existingKeys = uiState.value.workspace.expenses.map {
+            val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
+            "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey"
+        }.toSet()
+        val expenseDrafts = result.expenses.map { exp ->
+            val walletKey = exp.wallet.trim().lowercase().ifBlank { "cash" }
+            val key = "${exp.date}|${exp.amountMinor}|${exp.category.lowercase()}|${exp.note.trim().lowercase()}|$walletKey"
+            val isDup = key in existingKeys
+            val isUncertain = exp.id in result.uncertainExpenseIds
+            org.cashero.ai.domain.StatementExpenseDraft(
+                id = exp.id,
+                expense = exp,
+                isDuplicate = isDup,
+                isUncertainCategory = isUncertain,
+                included = !isDup,
             )
         }
+        val creditDrafts = result.credits.map { credit ->
+            val defaultSource = credit.suggestedSourceName
+                .ifBlank { CsvAndBackupUtils.suggestCreditSourceName(credit.description) }
+                .ifBlank { credit.description }
+            org.cashero.ai.domain.StatementCreditDraft(
+                id = credit.id,
+                date = credit.date,
+                amountMinor = credit.amountMinor,
+                description = credit.description,
+                wallet = credit.wallet,
+                classification = credit.suggestedClassification,
+                sourceName = defaultSource.take(60),
+            )
+        }
+        val unique = expenseDrafts.filter { !it.isDuplicate }.map { it.expense }
+        val duplicates = expenseDrafts.count { it.isDuplicate }
+        _pendingCsvImport.value = PendingCsvImportState(
+            totalParsed = result.expenses.size + result.credits.size,
+            toAdd = unique,
+            duplicateCount = duplicates,
+            ignoredCredits = result.credits.size,
+            errorCount = result.errors.size,
+            sampleErrors = result.errors.take(6),
+            expenseDrafts = expenseDrafts,
+            creditDrafts = creditDrafts,
+            sourceLabel = sourceLabel,
+        )
     }
 
     fun toggleCsvExpenseIncluded(expenseId: String) {
@@ -2196,6 +2309,14 @@ class CasheroViewModel(
         _pendingCsvImport.value = current.copy(creditDrafts = updated)
     }
 
+    fun updateCsvCreditSourceName(creditId: String, sourceName: String) {
+        val current = _pendingCsvImport.value ?: return
+        val updated = current.creditDrafts.map { item ->
+            if (item.id == creditId) item.copy(sourceName = sourceName.take(80)) else item
+        }
+        _pendingCsvImport.value = current.copy(creditDrafts = updated)
+    }
+
     fun dismissCsvImportPreview() {
         _pendingCsvImport.value = null
     }
@@ -2217,16 +2338,35 @@ class CasheroViewModel(
                     mirrorToCloud(demo = false) { cloudSync.pushExpense(expense) }
                 }
             }
+            val streamCache = uiState.value.workspace.incomeStreams
+                .associateBy { it.name.trim().lowercase() }
+                .toMutableMap()
             incomeCredits.forEach { credit ->
+                val cleanSource = credit.sourceName.trim()
+                    .ifBlank { credit.description.trim() }
+                    .ifBlank { credit.classification.label }
+                val streamKey = cleanSource.lowercase()
+                val stream = streamCache[streamKey] ?: run {
+                    val created = IncomeStream(
+                        id = FinanceEngine.newId(),
+                        name = cleanSource.take(80),
+                        type = if (credit.classification == org.cashero.ai.domain.CreditClassification.SALARY) "Salary" else "Contract",
+                    )
+                    repository.saveIncomeStream(created, isDemo = false)
+                    mirrorToCloud(demo = false) { cloudSync.pushStream(created) }
+                    streamCache[streamKey] = created
+                    created
+                }
                 val record = IncomeRecord(
                     id = FinanceEngine.newId(),
-                    description = "${credit.classification.label}: ${credit.description}".take(300),
+                    description = cleanSource.take(300),
                     amountMinor = credit.amountMinor,
                     currency = curr,
                     date = credit.date,
                     exchangeRate = 1.0,
                     baseAmountMinor = credit.amountMinor,
                     baseCurrency = curr,
+                    incomeStreamId = stream.id,
                 )
                 repository.saveIncomeRecord(record, isDemo = false)
                 mirrorToCloud(demo = false) { cloudSync.pushIncomeRecord(record) }
@@ -2234,7 +2374,7 @@ class CasheroViewModel(
             val skippedDuplicates = pending.expenseDrafts.count { it.isDuplicate && !it.included }
             val excludedCredits = pending.creditDrafts.count { !it.classification.countsAsIncome }
             emitMessage(
-                "Imported ${selectedExpenses.size} expense(s) and ${incomeCredits.size} income credit(s) " +
+                "Imported ${selectedExpenses.size} expense(s) and ${incomeCredits.size} payout stream(s) " +
                     "($skippedDuplicates duplicate(s) skipped, $excludedCredits credit(s) excluded)."
             )
         }

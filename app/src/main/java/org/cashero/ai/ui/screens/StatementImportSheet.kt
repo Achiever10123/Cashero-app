@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,6 +59,7 @@ import org.cashero.ai.domain.StatementExpenseDraft
 import org.cashero.ai.ui.PendingCsvImportState
 import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
+import org.cashero.ai.ui.components.CodexPillChip
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
@@ -73,9 +75,11 @@ fun StatementImportSheet(
     currentMonthSpentMinor: Long,
     currentMonthIncomeMinor: Long,
     monthlyBudgetMinor: Long?,
+    existingStreamNames: List<String> = emptyList(),
     onToggleExpenseIncluded: (String) -> Unit,
     onUpdateExpenseCategory: (String, String) -> Unit,
     onUpdateCreditClassification: (String, CreditClassification) -> Unit,
+    onUpdateCreditSourceName: (String, String) -> Unit = { _, _ -> },
     onAskIntelClassify: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -136,14 +140,20 @@ fun StatementImportSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Review statement import",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = c.textPrimary,
+                        )
+                        CodexTag(text = preview.sourceLabel)
+                    }
                     Text(
-                        text = "Review statement import",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = c.textPrimary,
-                    )
-                    Text(
-                        text = "${preview.totalParsed} rows found. Check items before saving.",
+                        text = "${preview.totalParsed} rows found. Review expenses and name credit streams before saving.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                     )
@@ -173,7 +183,7 @@ fun StatementImportSheet(
                         modifier = Modifier.weight(1f),
                     )
                     ImpactMetric(
-                        label = "New income",
+                        label = "Added to monthly payout",
                         value = "+${MoneyUtils.formatMinor(addedIncomeMinor, currencyCode)}",
                         valueColor = c.green,
                         modifier = Modifier.weight(1f),
@@ -260,7 +270,7 @@ fun StatementImportSheet(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Ask Intel to classify",
+                                text = "Ask AI to classify",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = c.accent,
@@ -332,13 +342,15 @@ fun StatementImportSheet(
                         } else {
                             item(key = "credit_note") {
                                 CodexHintBox(
-                                    text = "Only Salary and Freelance income count toward monthly income. Refunds, transfers, and repayments stay excluded from income totals.",
+                                    text = "Name each income stream below. Salary and Freelance credits are saved separately and add up to that month's total payout.",
                                 )
                             }
                             items(preview.creditDrafts, key = { it.id }) { credit ->
                                 StatementCreditItemRow(
                                     draft = credit,
                                     currencyCode = currencyCode,
+                                    existingStreamNames = existingStreamNames,
+                                    onChangeSourceName = { name -> onUpdateCreditSourceName(credit.id, name) },
                                     onChangeClassification = { cls -> onUpdateCreditClassification(credit.id, cls) },
                                 )
                             }
@@ -492,10 +504,13 @@ private fun StatementExpenseRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StatementCreditItemRow(
     draft: StatementCreditDraft,
     currencyCode: String,
+    existingStreamNames: List<String>,
+    onChangeSourceName: (String) -> Unit,
     onChangeClassification: (CreditClassification) -> Unit,
 ) {
     val c = CasheroTheme.colors
@@ -504,75 +519,110 @@ private fun StatementCreditItemRow(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = c.card,
-        border = BorderStroke(1.dp, c.border),
+        border = BorderStroke(1.dp, if (draft.classification.countsAsIncome) c.green.copy(alpha = 0.4f) else c.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = draft.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${draft.date} · ${draft.wallet}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textSecondary,
+                    )
+                }
                 Text(
-                    text = draft.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = c.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = "+${MoneyUtils.formatMinor(draft.amountMinor, currencyCode)}",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = if (draft.classification.countsAsIncome) c.green else c.textSecondary,
                 )
-                Text(
-                    text = "${draft.date} · ${draft.wallet}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.textSecondary,
+            }
+
+            if (draft.classification.countsAsIncome) {
+                OutlinedTextField(
+                    value = draft.sourceName,
+                    onValueChange = onChangeSourceName,
+                    label = { Text("Source / stream name") },
+                    placeholder = { Text("e.g. Upwork, Acme client, Salary") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("credit_source_name_${draft.id}"),
                 )
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (draft.classification.countsAsIncome) c.cardHigh else c.cardAlt,
-                        border = BorderStroke(1.dp, c.border),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { menuOpen = true },
+                if (existingStreamNames.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = draft.classification.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (draft.classification.countsAsIncome) c.accent else c.textSecondary,
-                            )
-                        }
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        CreditClassification.entries.forEach { option ->
-                            val suffix = if (option.countsAsIncome) " (adds to income)" else " (excluded)"
-                            DropdownMenuItem(
-                                text = { Text("${option.label}$suffix") },
-                                onClick = {
-                                    onChangeClassification(option)
-                                    menuOpen = false
-                                },
+                        existingStreamNames.take(5).forEach { streamName ->
+                            CodexPillChip(
+                                text = streamName,
+                                selected = draft.sourceName.equals(streamName, ignoreCase = true),
+                                onClick = { onChangeSourceName(streamName) },
                             )
                         }
                     }
                 }
             }
-            Text(
-                text = "+${MoneyUtils.formatMinor(draft.amountMinor, currencyCode)}",
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontFeatureSettings = "tnum",
-                ),
-                fontWeight = FontWeight.Bold,
-                color = if (draft.classification.countsAsIncome) c.green else c.textSecondary,
-            )
+
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (draft.classification.countsAsIncome) c.cardHigh else c.cardAlt,
+                    border = BorderStroke(1.dp, c.border),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { menuOpen = true },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val badgeSuffix = if (draft.classification.countsAsIncome) " · adds to payout" else " · excluded"
+                        Text(
+                            text = "${draft.classification.label}$badgeSuffix",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (draft.classification.countsAsIncome) c.accent else c.textSecondary,
+                        )
+                    }
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    CreditClassification.entries.forEach { option ->
+                        val suffix = if (option.countsAsIncome) " (adds to monthly payout)" else " (excluded)"
+                        DropdownMenuItem(
+                            text = { Text("${option.label}$suffix") },
+                            onClick = {
+                                onChangeClassification(option)
+                                menuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }

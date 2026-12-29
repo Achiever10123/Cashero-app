@@ -66,6 +66,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -164,7 +165,7 @@ private val NAV_TABS = listOf(
     NavTab("Home", Icons.Rounded.Home, "nav_home"),
     NavTab("History", Icons.Rounded.History, "nav_history"),
     NavTab("Insights", Icons.Rounded.Insights, "nav_insights"),
-    NavTab("Ask Intel", Icons.Rounded.AutoAwesome, "nav_intel"),
+    NavTab("Ask AI", Icons.Rounded.AutoAwesome, "nav_intel"),
     NavTab("More", Icons.Rounded.GridView, "nav_more"),
 )
 
@@ -198,6 +199,8 @@ fun MainAppScaffold(
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
     val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
+    val statementImportLoading by viewModel.statementImportLoading.collectAsStateWithLifecycle()
+    val statementImportStatus by viewModel.statementImportStatus.collectAsStateWithLifecycle()
     var launchStatementAfterOnboarding by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeSubDest, state.isAdmin) {
@@ -269,13 +272,23 @@ fun MainAppScaffold(
         onLaunchActionHandled()
     }
 
-    // Document pickers for CSV Import and JSON Backup Restore
+    // Document pickers for PDF (primary) / CSV bank statement import and JSON Backup Restore
+    val statementMimeTypes = remember {
+        arrayOf("application/pdf", "text/csv", "text/comma-separated-values", "text/plain")
+    }
     val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()?.let { content ->
-                viewModel.importCsvText(content)
+            val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+            val pathOrName = uri.lastPathSegment.orEmpty().lowercase()
+            val isPdf = mime == "application/pdf" || pathOrName.endsWith(".pdf")
+            if (isPdf) {
+                viewModel.importPdfStatement(uri)
+            } else {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()?.let { content ->
+                    viewModel.importCsvText(content)
+                }
             }
         }
     }
@@ -283,7 +296,7 @@ fun MainAppScaffold(
     LaunchedEffect(state.settings.onboardingComplete, launchStatementAfterOnboarding) {
         if (state.settings.onboardingComplete && launchStatementAfterOnboarding) {
             launchStatementAfterOnboarding = false
-            csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*"))
+            csvImportLauncher.launch(statementMimeTypes)
         }
     }
 
@@ -412,7 +425,7 @@ fun MainAppScaffold(
         0 -> "Dashboard"
         1 -> "History"
         2 -> "Insights"
-        3 -> "Ask Intel"
+        3 -> "Ask AI"
         else -> "More"
     }
 
@@ -692,7 +705,8 @@ fun MainAppScaffold(
                                     SubDestination.PAYOUTS -> PayoutsScreen(
                                         state = state,
                                         onSavePayout = { y, m, a, n -> viewModel.savePayout(y, m, a, n) },
-                                        onDeletePayout = { viewModel.deletePayout(it) }
+                                        onDeletePayout = { viewModel.deletePayout(it) },
+                                        onDeleteIncomeRecord = { viewModel.deleteIncomeRecord(it) },
                                     )
                                     SubDestination.PROFILE -> ProfileSettingsScreen(
                                         state = state,
@@ -789,7 +803,7 @@ fun MainAppScaffold(
                                                 viewModel.trackEvent("tab_view", screen = "intelligence")
                                             },
                                             onAskIntelPrompt = { askIntelWithPrompt(it) },
-                                            onImportCsv = { csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*")) },
+                                            onImportCsv = { csvImportLauncher.launch(statementMimeTypes) },
                                             onEditExpense = { editingExpense = it },
                                             onSettleSplit = { viewModel.settleSplit(it) },
                                             onTogglePrivacy = { viewModel.toggleHideBalances() },
@@ -803,7 +817,7 @@ fun MainAppScaffold(
                                             onDeleteExpense = { viewModel.deleteExpense(it) },
                                             onEditExpense = { editingExpense = it },
                                             onExportCsv = { guardExport { shareFile("cashero-transactions.csv", viewModel.buildTransactionsCsv(), "text/csv") } },
-                                            onImportCsv = { csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*")) },
+                                            onImportCsv = { csvImportLauncher.launch(statementMimeTypes) },
                                             onAddExpense = {
                                                 startQuickAddWithScan = false
                                                 showQuickAdd = true
@@ -993,19 +1007,57 @@ fun MainAppScaffold(
         )
     }
 
+    if (statementImportLoading) {
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = CasheroTheme.colors.card,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Parsing bank statement",
+                    fontWeight = FontWeight.Bold,
+                    color = CasheroTheme.colors.textPrimary,
+                )
+            },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                        color = CasheroTheme.colors.accent,
+                    )
+                    Text(
+                        text = statementImportStatus.ifBlank { "Converting PDF statement to structured JSON with AI..." },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CasheroTheme.colors.textSecondary,
+                    )
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
     pendingCsvImport?.let { preview ->
         val monthKey = state.activeMonthKey
         val currMonthSpent = org.cashero.ai.domain.FinanceEngine.monthExpenses(state.workspace, monthKey).sumOf { it.amountMinor }
         val currMonthIncome = org.cashero.ai.domain.FinanceEngine.monthIncomeMinor(state.workspace, monthKey)
+        val existingStreamNames = remember(state.workspace.incomeStreams) {
+            state.workspace.incomeStreams.map { it.name }.distinct()
+        }
         StatementImportSheet(
             preview = preview,
             currencyCode = state.settings.currency,
             currentMonthSpentMinor = currMonthSpent,
             currentMonthIncomeMinor = currMonthIncome,
             monthlyBudgetMinor = state.settings.monthlyBudgetMinor,
+            existingStreamNames = existingStreamNames,
             onToggleExpenseIncluded = { viewModel.toggleCsvExpenseIncluded(it) },
             onUpdateExpenseCategory = { id, cat -> viewModel.updateCsvExpenseCategory(id, cat) },
             onUpdateCreditClassification = { id, cls -> viewModel.updateCsvCreditClassification(id, cls) },
+            onUpdateCreditSourceName = { id, name -> viewModel.updateCsvCreditSourceName(id, name) },
             onAskIntelClassify = { prompt ->
                 viewModel.dismissCsvImportPreview()
                 askIntelWithPrompt(prompt)
@@ -1112,7 +1164,7 @@ fun MainAppScaffold(
                                 }
                             }
                             Text(
-                                text = "Downloads the signed APK directly from GitHub, verifies its checksum, and removes the old update file once installed.",
+                                text = "Downloads and installs the verified update directly in the app.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CasheroTheme.colors.textMuted,
                             )
@@ -1121,7 +1173,7 @@ fun MainAppScaffold(
                             if (dl.verifying) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                 Text(
-                                    text = "Verifying SHA-256 checksum...",
+                                    text = "Verifying update integrity...",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = CasheroTheme.colors.textSecondary,
                                 )

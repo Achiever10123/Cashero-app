@@ -70,11 +70,11 @@ private data class FaqItem(
 private val HELP_FAQS = listOf(
     FaqItem(
         "How do I import a bank statement?",
-        "Tap Import bank statement during setup or Import statement inside History. Pick a CSV export from your bank. Cashero separates new expenses, possible duplicates, and incoming credits so you can review everything before saving."
+        "Tap Import bank statement during setup or Import statement inside History. Pick a PDF bank statement (CSV also works). For large or multi-page PDFs, AI converts the statement into structured JSON in batches so you can review debits, duplicates, and incoming credits before saving."
     ),
     FaqItem(
         "How are incoming transactions and credits handled?",
-        "During statement review, Cashero lists positive/credit rows separately. Only Salary and Freelance income count toward your monthly income. Refunds, personal transfers, and money returned by friends stay excluded so your budget is not distorted."
+        "During statement review, Cashero lists every incoming credit separately so you can name where it came from (such as a client, platform, or employer). All Salary and Freelance credits add up together into that month's total payout on the Payouts page."
     ),
     FaqItem(
         "How do I fix an inaccurate category?",
@@ -85,8 +85,8 @@ private val HELP_FAQS = listOf(
         "Remaining budget equals your monthly limit minus non-excluded spending for the selected month. Spending pace compares what you have spent so far against an even daily pace across the days in that month."
     ),
     FaqItem(
-        "How does Ask Intel work?",
-        "Open the Ask Intel tab or tap contextual Ask Intel buttons inside Home, Budgets, Insights, Goals, Statement Import, Freelancer, or Debt Planner. Any proposed record or limit change shows your request, category, period, amount, and reason before you confirm."
+        "How does Ask AI work?",
+        "Open the Ask AI tab or tap contextual Ask AI buttons inside Home, Budgets, Insights, Goals, Statement Import, Freelancer, or Debt Planner. Any proposed record or limit change shows your request, category, period, amount, and reason before you confirm."
     ),
     FaqItem(
         "How does Quick Add work?",

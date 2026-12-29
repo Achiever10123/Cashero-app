@@ -528,14 +528,12 @@ object AppUpdateManager {
             currentVersionCode = currentVersionCode,
         )
 
-        val cleanedNotes = release.body
-            .replace("\u2014", "-")
-            .trim()
-            .take(4000)
+        val cleanedTitle = sanitizeReleaseTitle(release.name, release.tag_name)
+        val cleanedNotes = sanitizeReleaseNotes(release.body)
 
         return AppUpdateInfo(
             latestTag = release.tag_name.trim(),
-            title = release.name.ifBlank { release.tag_name }.trim(),
+            title = cleanedTitle,
             releaseNotes = cleanedNotes,
             releasePageUrl = release.html_url.ifBlank { GITHUB_RELEASES_PAGE_URL },
             apkDownloadUrl = apkAsset?.browser_download_url?.takeIf { isAllowedDownloadUrl(it) },
@@ -544,6 +542,97 @@ object AppUpdateManager {
             sha256Url = shaAsset?.browser_download_url?.takeIf { isAllowedDownloadUrl(it) },
             isUpdateAvailable = newer,
         )
+    }
+
+    internal fun sanitizeReleaseTitle(rawTitle: String, fallbackTag: String): String {
+        val base = rawTitle.ifBlank { fallbackTag }.trim().replace("\u2014", "-")
+        return base
+            .replace(Regex("\\s*\\((?:build|commit)[^)]*\\)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+build\\s+`?\\d+`?$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+            .ifBlank { fallbackTag.trim() }
+    }
+
+    internal fun sanitizeReleaseNotes(rawNotes: String): String {
+        val normalized = rawNotes
+            .replace("\u2014", "-")
+            .replace("\r", "")
+        if (normalized.isBlank()) return ""
+
+        val droppedBulletLabelRegex = Regex(
+            "^[-*]\\s*\\*\\*(?:build|run|built|trigger|latest commit|commit|commit time|sha-256|sha-1|signing sha-1|signing key|checksum|direct download|workflow run|release page):\\*\\*",
+            RegexOption.IGNORE_CASE,
+        )
+        val headingRegex = Regex("^#{1,6}\\s+(.+)$")
+        val skipSectionHeadingRegex = Regex("^how to install\\b", RegexOption.IGNORE_CASE)
+        val trailingCommitHashRegex = Regex("\\s*\\(`?[0-9a-fA-F]{7,40}`?\\)\\s*$")
+        val inlineBuildMetaRegex = Regex("\\s*\\((?:build|run|commit)[^)]*\\)", RegexOption.IGNORE_CASE)
+        val publishedDateRegex = Regex(
+            "^([-*]\\s*\\*\\*)(?:Published)(\\*\\*:\\s*)(\\d{4}-\\d{2}-\\d{2}).*$",
+            RegexOption.IGNORE_CASE,
+        )
+        val publishedDateAltRegex = Regex(
+            "^([-*]\\s*\\*\\*Published:\\*\\*\\s*)(\\d{4}-\\d{2}-\\d{2}).*$",
+            RegexOption.IGNORE_CASE,
+        )
+        val directInstallIntroRegex = Regex("^Direct install APK for\\b", RegexOption.IGNORE_CASE)
+
+        val keptLines = mutableListOf<String>()
+        var skippingSection = false
+
+        for (rawLine in normalized.split("\n")) {
+            val trimmed = rawLine.trim()
+            val headingMatch = headingRegex.find(trimmed)
+            if (headingMatch != null) {
+                val headingTitle = headingMatch.groupValues[1].trim()
+                skippingSection = skipSectionHeadingRegex.containsMatchIn(headingTitle)
+                if (!skippingSection) {
+                    keptLines.add(trimmed)
+                }
+                continue
+            }
+
+            if (skippingSection) continue
+            if (directInstallIntroRegex.containsMatchIn(trimmed)) continue
+            if (droppedBulletLabelRegex.containsMatchIn(trimmed)) continue
+
+            var cleanedLine = rawLine.trimEnd()
+            if (publishedDateAltRegex.matches(trimmed)) {
+                val date = publishedDateAltRegex.find(trimmed)?.groupValues?.getOrNull(2).orEmpty()
+                cleanedLine = "- **Released:** $date"
+            } else if (publishedDateRegex.matches(trimmed)) {
+                val date = publishedDateRegex.find(trimmed)?.groupValues?.getOrNull(3).orEmpty()
+                cleanedLine = "- **Released:** $date"
+            } else if (trimmed.startsWith("-") || trimmed.startsWith("*")) {
+                cleanedLine = cleanedLine
+                    .replace(inlineBuildMetaRegex, "")
+                    .replace(trailingCommitHashRegex, "")
+                    .trimEnd()
+            }
+
+            keptLines.add(cleanedLine)
+        }
+
+        // Remove section headings that ended up with no content under them
+        val finalLines = mutableListOf<String>()
+        for (i in keptLines.indices) {
+            val line = keptLines[i]
+            val trimmed = line.trim()
+            if (headingRegex.matches(trimmed)) {
+                val hasContent = keptLines.drop(i + 1)
+                    .takeWhile { !headingRegex.matches(it.trim()) }
+                    .any { it.isNotBlank() }
+                if (!hasContent) continue
+            }
+            finalLines.add(line)
+        }
+
+        return finalLines
+            .joinToString("\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+            .take(4000)
     }
 
     internal fun isRemoteNewer(

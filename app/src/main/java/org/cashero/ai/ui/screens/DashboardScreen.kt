@@ -173,7 +173,7 @@ fun DashboardScreen(
                         CodexLineRow(
                             icon = Icons.Rounded.UploadFile,
                             title = "1. Import a bank statement",
-                            subtitle = "Bring in CSV rows and review credits",
+                            subtitle = "Upload PDF bank statement & review credits",
                             badgeTone = CodexBadgeTone.MINT,
                             showChevron = true,
                             showDividerBelow = true,
@@ -323,13 +323,13 @@ fun DashboardScreen(
                         color = CasheroTheme.colors.textPrimary,
                     )
                     Text(
-                        text = "Import a CSV bank statement to analyze spending in seconds, or log an expense manually.",
+                        text = "Import a PDF bank statement to analyze spending and credit streams with AI, or log an expense manually.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = CasheroTheme.colors.textSecondary,
                     )
                 }
                 CodexPrimaryButton(
-                    text = "Import bank statement (CSV)",
+                    text = "Import bank statement (PDF)",
                     icon = Icons.Rounded.UploadFile,
                     onClick = onImportCsv,
                     modifier = Modifier.testTag("home_empty_import_csv"),
@@ -654,7 +654,7 @@ fun DashboardScreen(
                 CodexLineRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = "Explain my spending",
-                    subtitle = "Ask Intel to review ${MoneyUtils.monthLabel(monthKey)}",
+                    subtitle = "Ask AI to review ${MoneyUtils.monthLabel(monthKey)}",
                     badgeTone = CodexBadgeTone.LAVENDER,
                     showChevron = true,
                     showDividerBelow = topRecommendation != null || state.quoteVisible,

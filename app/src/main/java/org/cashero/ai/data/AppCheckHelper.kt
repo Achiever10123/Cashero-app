@@ -7,6 +7,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.tasks.await
 import org.cashero.ai.BuildConfig
 
 private const val TAG = "AppCheckInit"
@@ -19,6 +20,10 @@ private const val KEY_DEBUG_TOKEN_FROM_INTENT = "debug_token_from_intent"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 private const val PENDING_RECAPTCHA_PLACEHOLDER = "recaptcha-site-key-pending-publish"
 private const val MAX_DEBUG_TOKEN_LENGTH = 256
+
+@Volatile
+var activeAppCheckModeLabel: String = "uninitialized"
+    private set
 
 internal enum class AppCheckProviderMode {
     DEBUG,
@@ -52,6 +57,13 @@ internal fun resolveAppCheckProviderMode(
 
 fun hasAppCheckDebugTokenExtra(intent: Intent?): Boolean =
     sanitizeDebugToken(intent?.getStringExtra(DEBUG_TOKEN_EXTRA)) != null
+
+suspend fun forceRefreshAppCheckToken(): Result<String> = runCatching {
+    val tokenResult = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+    tokenResult.token
+}.onFailure { err ->
+    Log.w(TAG, "Forced App Check token refresh failed (mode=$activeAppCheckModeLabel): ${err.message}", err)
+}
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
@@ -100,29 +112,42 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             hasUsableRecaptchaKey = usableRecaptcha,
         )
 
+        val appCheck = FirebaseAppCheck.getInstance()
         when (mode) {
             AppCheckProviderMode.DEBUG -> {
                 if (intentDebugToken == null && !hasPersistedIntentDebugToken) {
+                    activeAppCheckModeLabel = "debug-fallback"
                     Log.w(TAG, "No registered App Check debug token or reCAPTCHA key found; using DebugAppCheckProviderFactory fallback.")
+                } else {
+                    activeAppCheckModeLabel = "debug-intent"
                 }
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                appCheck.installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
-                Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+                appCheck.setTokenAutoRefreshEnabled(true)
+                Log.d(TAG, "DebugAppCheckProviderFactory installed (mode=$activeAppCheckModeLabel).")
             }
 
             AppCheckProviderMode.RECAPTCHA -> {
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                // Clear any stale debug metadata so reCAPTCHA is not shadowed by an unregistered token.
+                if (metaPrefs.getBoolean(KEY_DEBUG_TOKEN_FROM_INTENT, false)) {
+                    metaPrefs.edit().putBoolean(KEY_DEBUG_TOKEN_FROM_INTENT, false).commit()
+                }
+                activeAppCheckModeLabel = "recaptcha"
+                appCheck.installAppCheckProviderFactory(
                     RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                 )
+                appCheck.setTokenAutoRefreshEnabled(true)
                 Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
             }
 
             AppCheckProviderMode.NONE -> {
+                activeAppCheckModeLabel = "none"
                 Log.e(TAG, "recaptcha_site_key string resource missing, blank, or placeholder.")
             }
         }
     } catch (e: Exception) {
+        activeAppCheckModeLabel = "error"
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }

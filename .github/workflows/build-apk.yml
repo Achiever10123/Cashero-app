@@ -328,7 +328,7 @@ jobs:
           else
             TAG="v${VERSION_NAME}"
           fi
-          TITLE="Cashero AI v${VERSION_NAME} (build ${VERSION_CODE})"
+          TITLE="Cashero AI v${VERSION_NAME}"
           NOTES_FILE="$(mktemp)"
 
           python3 - "$NOTES_FILE" "$TAG" <<'PY'
@@ -345,72 +345,37 @@ jobs:
               return result.stdout.strip() if result.returncode == 0 else ""
 
           version_name = os.environ["VERSION_NAME"]
-          version_code = os.environ["VERSION_CODE"]
-          build_time_utc = os.environ["BUILD_TIME_UTC"]
-          build_iso_utc = os.environ["BUILD_ISO_UTC"]
-          apk_sha256 = os.environ.get("APK_SHA256", "")
           apk_size_mb = os.environ.get("APK_SIZE_MB", "")
-          keystore_sha1 = os.environ.get("KEYSTORE_SHA1", "")
           signing_warning = os.environ.get("SIGNING_WARNING", "")
-          event_name = os.environ.get("EVENT_NAME", "push")
-          ref_name = os.environ.get("REF_NAME", "")
-          commit_sha = os.environ.get("COMMIT_SHA", "")
-          short_sha = commit_sha[:7]
-          repo = os.environ["REPO"]
-          run_id = os.environ["RUN_ID"]
-          run_number = os.environ.get("RUN_NUMBER", "")
 
-          published_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+          published_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 
           def clean_md(text):
               return text.replace("\u2014", "-").replace("\r", "").strip()
 
-          commit_subject = clean_md(run_git(["log", "-1", "--pretty=format:%s"])) or "Update"
-          commit_author = clean_md(run_git(["log", "-1", "--pretty=format:%an"]))
-          commit_date = clean_md(run_git(["log", "-1", "--pretty=format:%ci"]))
+          commit_subject = clean_md(run_git(["log", "-1", "--pretty=format:%s"])) or "Bug fixes and improvements"
 
           prev_tag = run_git(["describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD~1"])
           if prev_tag and prev_tag != target_tag:
-              log_output = run_git(["log", f"{prev_tag}..HEAD", "--no-merges", "-n", "10", "--pretty=format:- %s (`%h`)"])
+              log_output = run_git(["log", f"{prev_tag}..HEAD", "--no-merges", "-n", "10", "--pretty=format:- %s"])
           else:
-              log_output = run_git(["log", "-n", "5", "--no-merges", "--pretty=format:- %s (`%h`)"])
+              log_output = run_git(["log", "-n", "5", "--no-merges", "--pretty=format:- %s"])
 
-          changes_block = clean_md(log_output) if log_output else f"- {commit_subject} (`{short_sha}`)"
+          changes_block = clean_md(log_output) if log_output else f"- {commit_subject}"
 
           lines = [
-              f"Direct install APK for **Cashero AI v{version_name}** (build `{version_code}`, commit `{short_sha}`).",
-              "",
-              "### Release Info",
-              f"- **Version:** `v{version_name}` (build `{version_code}`, run `#{run_number}`)",
-              f"- **Published:** {published_utc}",
-              f"- **Built:** {build_time_utc} (`{build_iso_utc}`)",
-              f"- **Trigger:** `{event_name}` on `{ref_name}`",
-              f"- **Latest commit:** {commit_subject} (`{short_sha}`)" + (f" by {commit_author}" if commit_author else ""),
-          ]
-          if commit_date:
-              lines.append(f"- **Commit time:** {commit_date}")
-          if apk_size_mb:
-              lines.append(f"- **APK size:** {apk_size_mb}")
-          if apk_sha256:
-              lines.append(f"- **SHA-256:** `{apk_sha256}`")
-          if keystore_sha1:
-              lines.append(f"- **Signing SHA-1:** `{keystore_sha1}`")
-          if signing_warning:
-              lines.append(f"- **Warning:** {signing_warning}")
-
-          lines.extend([
-              f"- **Direct download:** https://github.com/{repo}/releases/latest/download/cashero-ai-latest.apk",
-              f"- **Workflow run:** https://github.com/{repo}/actions/runs/{run_id}",
-              "",
               "### What Changed",
               changes_block,
               "",
-              "### How to install on Android",
-              "1. Open Cashero AI and tap **Update** in Settings, or tap **cashero-ai-latest.apk** below.",
-              "2. If installing manually, open the downloaded file and allow installs from your browser when prompted.",
-              "3. Tap **Install** (or **Update** if Cashero AI is already installed).",
-              "",
-          ])
+              "### Release Info",
+              f"- **Version:** `v{version_name}`",
+              f"- **Released:** {published_date}",
+          ]
+          if apk_size_mb:
+              lines.append(f"- **Size:** {apk_size_mb}")
+          if signing_warning:
+              lines.append(f"- **Warning:** {signing_warning}")
+          lines.append("")
 
           with open(notes_path, "w", encoding="utf-8") as fh:
               fh.write("\n".join(lines))

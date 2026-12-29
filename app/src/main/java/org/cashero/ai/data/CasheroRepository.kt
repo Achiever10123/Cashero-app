@@ -136,6 +136,9 @@ class CasheroRepository(
     suspend fun saveIncomeRecord(record: IncomeRecord, isDemo: Boolean) =
         upsert(RecordCollections.INCOME_RECORDS, record.id, record, isDemo)
 
+    suspend fun deleteIncomeRecord(id: String, isDemo: Boolean) =
+        dao.deleteRecord(safeUserId, RecordCollections.INCOME_RECORDS, id, isDemo)
+
     suspend fun saveFundTransaction(tx: FundTransaction, isDemo: Boolean) =
         upsert(RecordCollections.FUND_TRANSACTIONS, tx.id, tx, isDemo)
 
