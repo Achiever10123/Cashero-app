@@ -265,6 +265,61 @@ data class PendingAssistantAction(
     val category: String = "Other",
     val date: String = "",
     val goalName: String = "",
+    val sourceQuestion: String = "",
+    val periodLabel: String = "",
+    val reason: String = "",
+)
+
+@Serializable
+enum class CreditClassification(
+    val label: String,
+    val countsAsIncome: Boolean,
+) {
+    SALARY("Salary", true),
+    FREELANCE_INCOME("Freelance income", true),
+    REFUND("Refund", false),
+    PERSONAL_TRANSFER("Personal transfer", false),
+    FRIEND_REPAYMENT("Returned by friend", false),
+    IGNORE("Exclude / ignore", false),
+}
+
+data class StatementExpenseDraft(
+    val id: String,
+    val expense: Expense,
+    val isDuplicate: Boolean,
+    val isUncertainCategory: Boolean,
+    val included: Boolean,
+)
+
+data class StatementCreditDraft(
+    val id: String,
+    val date: String,
+    val amountMinor: Long,
+    val description: String,
+    val wallet: String,
+    val classification: CreditClassification,
+)
+
+enum class BudgetPaceStatus(val label: String) {
+    UNDER("Under pace"),
+    ON_TRACK("On pace"),
+    FAST("Spending fast"),
+    OVER("Over budget"),
+    COMPLETED("Month ended"),
+    UPCOMING("Upcoming month"),
+}
+
+data class BudgetPaceSummary(
+    val budgetMinor: Long,
+    val spentMinor: Long,
+    val remainingMinor: Long,
+    val percentUsed: Int,
+    val daysElapsed: Int,
+    val daysInMonth: Int,
+    val daysRemaining: Int,
+    val expectedSpentByNowMinor: Long,
+    val dailyRemainingMinor: Long,
+    val status: BudgetPaceStatus,
 )
 
 @Serializable

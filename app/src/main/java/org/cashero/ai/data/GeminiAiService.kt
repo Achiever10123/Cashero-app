@@ -67,6 +67,7 @@ data class GeminiChatEnvelope(
     val category: String? = null,
     val date: String? = null,
     val goalName: String? = null,
+    val reason: String? = null,
 )
 
 data class GeminiChatResult(
@@ -100,8 +101,9 @@ class GeminiAiService {
             "category" to Schema.string("Exact category label: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other.", nullable = true),
             "date" to Schema.string("ISO date YYYY-MM-DD (default today if unspecified).", nullable = true),
             "goalName" to Schema.string("Name of the savings goal when actionType is goal or goal-contribution.", nullable = true),
+            "reason" to Schema.string("One short sentence explaining why this action is proposed based on the user's request.", nullable = true),
         ),
-        optionalProperties = listOf("actionType", "amountMinor", "description", "category", "date", "goalName"),
+        optionalProperties = listOf("actionType", "amountMinor", "description", "category", "date", "goalName", "reason"),
     )
 
     private val chatSystemInstruction = content {
@@ -173,14 +175,15 @@ class GeminiAiService {
         val fallback = if (useComplex) fastChatModel else complexChatModel
         val fallbackName = if (useComplex) FAST_CHAT_MODEL else COMPLEX_MODEL
 
+        val periodLabel = MoneyUtils.monthLabel(activeMonthKey)
         return try {
             val raw = streamModel(primary, requestContent, primaryTimeout, onPartialText)
-            parseEnvelope(raw, primaryName)
+            parseEnvelope(raw, primaryName, sourceQuestion = userMessage, periodLabel = periodLabel)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "$primaryName timed out; failing over to $fallbackName", e)
             val raw = streamModel(fallback, requestContent, FALLBACK_TIMEOUT_MS, onPartialText)
-            parseEnvelope(raw, fallbackName)
+            parseEnvelope(raw, fallbackName, sourceQuestion = userMessage, periodLabel = periodLabel)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -191,7 +194,7 @@ class GeminiAiService {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "$primaryName failed [${e::class.java.simpleName}: ${e.message}]; failing over to $fallbackName", e)
             val raw = streamModel(fallback, requestContent, FALLBACK_TIMEOUT_MS, onPartialText)
-            parseEnvelope(raw, fallbackName)
+            parseEnvelope(raw, fallbackName, sourceQuestion = userMessage, periodLabel = periodLabel)
         }
     }
 
@@ -321,7 +324,12 @@ class GeminiAiService {
         return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)
     }
 
-    internal fun parseEnvelope(raw: String, modelUsed: String): GeminiChatResult {
+    internal fun parseEnvelope(
+        raw: String,
+        modelUsed: String,
+        sourceQuestion: String = "",
+        periodLabel: String = "",
+    ): GeminiChatResult {
         if (raw.isBlank()) {
             throw IllegalStateException("AI returned an empty response. Please try again.")
         }
@@ -337,6 +345,9 @@ class GeminiAiService {
                 category = ExpenseCategory.fromLabel(envelope.category).label,
                 date = envelope.date?.takeIf { MoneyUtils.isValidIsoDate(it) } ?: MoneyUtils.todayIso(),
                 goalName = envelope.goalName.orEmpty().trim(),
+                sourceQuestion = sourceQuestion.trim(),
+                periodLabel = periodLabel.trim(),
+                reason = envelope.reason.orEmpty().trim(),
             )
         } else null
         return GeminiChatResult(

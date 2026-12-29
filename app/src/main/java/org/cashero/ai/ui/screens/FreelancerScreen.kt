@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -109,6 +110,7 @@ fun FreelancerScreen(
     onExportTaxCsv: () -> Unit,
     onExportInvoicePdf: (Invoice) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onAskIntelPrompt: (String) -> Unit = {},
 ) {
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Invoices", "Clients", "Reserves")
@@ -123,7 +125,7 @@ fun FreelancerScreen(
             )
         }
         when (tab) {
-            0 -> InvoicesTab(state, onCreateInvoice, onRecordPayment, onDeleteInvoice, onRecordOtherIncome, onExportFreelancerCsv, onExportInvoicePdf, onOpenSettings)
+            0 -> InvoicesTab(state, onCreateInvoice, onRecordPayment, onDeleteInvoice, onRecordOtherIncome, onExportFreelancerCsv, onExportInvoicePdf, onOpenSettings, onAskIntelPrompt)
             1 -> ClientsProjectsTab(state, onAddClient, onDeleteClient, onAddStream, onDeleteStream, onAddProject, onToggleArchiveProject)
             2 -> ReservesTab(state, onUpdateTaxSettings, onUpdateEmergencyTarget, onRecordFundTx, onExportTaxCsv)
         }
@@ -141,6 +143,7 @@ private fun InvoicesTab(
     onExportFreelancerCsv: () -> Unit,
     onExportInvoicePdf: (Invoice) -> Unit,
     onOpenSettings: () -> Unit,
+    onAskIntelPrompt: (String) -> Unit,
 ) {
     val c = CasheroTheme.colors
     val baseCurr = state.settings.currency
@@ -207,6 +210,15 @@ private fun InvoicesTab(
                         onClick = onExportFreelancerCsv,
                     )
                 }
+                CodexSoftButton(
+                    text = "Help me plan around irregular income",
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = {
+                        onAskIntelPrompt(
+                            "Help me plan my monthly budget and tax reserve around irregular freelance income, keeping received payments separate from unpaid invoices."
+                        )
+                    },
+                )
             }
         }
 

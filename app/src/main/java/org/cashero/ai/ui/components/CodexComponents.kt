@@ -956,12 +956,16 @@ fun CodexDonutChart(
 /**
  * Codex .chart column bar chart: rounded-top 7dp bars, muted sage for past periods, forest green for last bar.
  */
-data class CodexBarItem(val label: String, val value: Float)
+data class CodexBarItem(
+    val label: String,
+    val value: Float,
+    val valueLabel: String = "",
+)
 
 @Composable
 fun CodexBarChart(
     items: List<CodexBarItem>,
-    height: Dp = 130.dp,
+    height: Dp = 148.dp,
     highlightLast: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -1003,12 +1007,28 @@ fun CodexBarChart(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = item.label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.labelSmall,
                     color = if (isLast) c.textPrimary else c.textSecondary,
                     fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
+                if (item.valueLabel.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.valueLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = if (isLast) c.accent else c.textSecondary,
+                        fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }

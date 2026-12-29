@@ -69,6 +69,26 @@ private data class FaqItem(
 
 private val HELP_FAQS = listOf(
     FaqItem(
+        "How do I import a bank statement?",
+        "Tap Import bank statement during setup or Import statement inside History. Pick a CSV export from your bank. Cashero separates new expenses, possible duplicates, and incoming credits so you can review everything before saving."
+    ),
+    FaqItem(
+        "How are incoming transactions and credits handled?",
+        "During statement review, Cashero lists positive/credit rows separately. Only Salary and Freelance income count toward your monthly income. Refunds, personal transfers, and money returned by friends stay excluded so your budget is not distorted."
+    ),
+    FaqItem(
+        "How do I fix an inaccurate category?",
+        "During statement review, tap the category label on any row (items marked to review are highlighted). After saving, tap any entry on Home or History to edit its category, wallet, date, or note."
+    ),
+    FaqItem(
+        "How are remaining budget and spending pace calculated?",
+        "Remaining budget equals your monthly limit minus non-excluded spending for the selected month. Spending pace compares what you have spent so far against an even daily pace across the days in that month."
+    ),
+    FaqItem(
+        "How does Ask Intel work?",
+        "Open the Ask Intel tab or tap contextual Ask Intel buttons inside Home, Budgets, Insights, Goals, Statement Import, Freelancer, or Debt Planner. Any proposed record or limit change shows your request, category, period, amount, and reason before you confirm."
+    ),
+    FaqItem(
         "How does Quick Add work?",
         "Tap Quick Add on Home or History. Switch between Manual, Smart entry, and Scan. Smart entry parses a natural note like \"spent \$25 on coffee yesterday #work\" into amount, category, date, and tags."
     ),
@@ -77,12 +97,8 @@ private val HELP_FAQS = listOf(
         "Open More > Budgets & alerts to set an overall limit, category caps, and a warning threshold. Cashero tracks spending locally and sends system notifications only after you grant Android permission."
     ),
     FaqItem(
-        "What else triggers notifications?",
-        "Besides budget limits, Cashero can alert you about unusually large expenses, recurring bills due soon, overdue invoices, 50% and 100% savings goal milestones, and weekly check-ins."
-    ),
-    FaqItem(
-        "Where is my data stored?",
-        "Your records are saved on this device first. Use Settings > Backups & export for a restorable JSON backup or a CSV spreadsheet export anytime."
+        "Where is my data stored and how do I recover it?",
+        "Your records are saved on this device first. Use Settings > Backups & export for a restorable JSON backup or CSV export anytime. Deleted transactions also show an Undo option right after deletion."
     ),
     FaqItem(
         "How does PIN lock recovery work?",

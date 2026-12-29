@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -72,6 +73,7 @@ fun InsightsScreen(
     onSelectMonth: (String) -> Unit,
     onSelectYear: (Int) -> Unit,
     onExportMonthlyPdf: () -> Unit = {},
+    onAskIntelPrompt: (String) -> Unit = {},
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var showMonthPicker by remember { mutableStateOf(false) }
@@ -98,7 +100,7 @@ fun InsightsScreen(
                 color = CasheroTheme.colors.card,
                 border = BorderStroke(1.dp, CasheroTheme.colors.border),
                 modifier = Modifier
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(13.dp))
                     .clickable { showMonthPicker = true },
             ) {
@@ -129,8 +131,8 @@ fun InsightsScreen(
         }
 
         when (selectedTab) {
-            0 -> ChartsTab(state, onExportMonthlyPdf)
-            1 -> CompareTab(state)
+            0 -> ChartsTab(state, onExportMonthlyPdf, onAskIntelPrompt)
+            1 -> CompareTab(state, onAskIntelPrompt)
             2 -> SummaryTab(state)
             3 -> YearlyTab(state, onSelectYear)
         }
@@ -138,7 +140,11 @@ fun InsightsScreen(
 }
 
 @Composable
-private fun ChartsTab(state: CasheroUiState, onExportMonthlyPdf: () -> Unit) {
+private fun ChartsTab(
+    state: CasheroUiState,
+    onExportMonthlyPdf: () -> Unit,
+    onAskIntelPrompt: (String) -> Unit,
+) {
     val currency = state.settings.currency
     val hidden = LocalPrivacyMode.current
     val monthKey = state.activeMonthKey
@@ -150,12 +156,14 @@ private fun ChartsTab(state: CasheroUiState, onExportMonthlyPdf: () -> Unit) {
             .sortedByDescending { it.second }
     }
     val walletTotals = remember(monthExps) { FinanceEngine.walletTotals(monthExps) }
-    val last6Months = remember(state.workspace) {
+    val last6Months = remember(state.workspace, currency, hidden) {
         MoneyUtils.recentMonthKeys(6).map { mk ->
             val (_, zm) = MoneyUtils.parseMonthKey(mk)
+            val totalMinor = FinanceEngine.monthExpenses(state.workspace, mk).sumOf { it.amountMinor }
             CodexBarItem(
                 label = MoneyUtils.monthShortName(zm),
-                value = FinanceEngine.monthExpenses(state.workspace, mk).sumOf { it.amountMinor }.toFloat(),
+                value = totalMinor.toFloat(),
+                valueLabel = MoneyUtils.shortOrMask(totalMinor, currency, hidden),
             )
         }
     }
@@ -264,9 +272,11 @@ private fun ChartsTab(state: CasheroUiState, onExportMonthlyPdf: () -> Unit) {
                         modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
                     )
                     walletTotals.forEachIndexed { idx, (walletName, total) ->
+                        val sharePct = if (spentMinor > 0L) ((total.toDouble() / spentMinor.toDouble()) * 100.0).roundToInt() else 0
                         CodexLineRow(
                             icon = Icons.Rounded.AccountBalanceWallet,
                             title = walletName,
+                            subtitle = "$sharePct% of spending",
                             trailingText = MoneyUtils.formatOrMask(total, currency, hidden),
                             badgeTone = CodexBadgeTone.forIndex(idx),
                             showDividerBelow = idx < walletTotals.lastIndex,
@@ -274,6 +284,18 @@ private fun ChartsTab(state: CasheroUiState, onExportMonthlyPdf: () -> Unit) {
                     }
                 }
             }
+        }
+
+        item(key = "insights_ask_intel") {
+            CodexSoftButton(
+                text = "Why did my spending increase?",
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = {
+                    onAskIntelPrompt(
+                        "Why did my spending change in ${MoneyUtils.monthLabel(monthKey)}? Highlight the biggest drivers and one practical adjustment."
+                    )
+                },
+            )
         }
 
         item(key = "export_card") {
@@ -287,7 +309,10 @@ private fun ChartsTab(state: CasheroUiState, onExportMonthlyPdf: () -> Unit) {
 }
 
 @Composable
-private fun CompareTab(state: CasheroUiState) {
+private fun CompareTab(
+    state: CasheroUiState,
+    onAskIntelPrompt: (String) -> Unit,
+) {
     val currency = state.settings.currency
     val hidden = LocalPrivacyMode.current
     val monthKey = state.activeMonthKey
@@ -358,13 +383,33 @@ private fun CompareTab(state: CasheroUiState) {
             CodexGroupedCard {
                 CodexBarChart(
                     items = listOf(
-                        CodexBarItem("1-$prevCutoff $prevShort", prevTotal.toFloat()),
-                        CodexBarItem("1-$cutoffDay $currShort", currTotal.toFloat()),
+                        CodexBarItem(
+                            label = "1-$prevCutoff $prevShort",
+                            value = prevTotal.toFloat(),
+                            valueLabel = MoneyUtils.formatOrMask(prevTotal, currency, hidden),
+                        ),
+                        CodexBarItem(
+                            label = "1-$cutoffDay $currShort",
+                            value = currTotal.toFloat(),
+                            valueLabel = MoneyUtils.formatOrMask(currTotal, currency, hidden),
+                        ),
                     ),
-                    height = 132.dp,
+                    height = 156.dp,
                     highlightLast = true,
                 )
             }
+        }
+
+        item(key = "compare_ask_intel") {
+            CodexSoftButton(
+                text = "Explain this comparison",
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = {
+                    onAskIntelPrompt(
+                        "Compare my spending for $rangeLabel ($changeLabel) and explain which categories drove the shift."
+                    )
+                },
+            )
         }
 
         item(key = "compare_hint") {

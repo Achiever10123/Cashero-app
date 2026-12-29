@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.cashero.ai.domain.BudgetPaceStatus
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.FinanceEngine
 import org.cashero.ai.domain.IntelligenceEngine
@@ -85,6 +87,8 @@ fun DashboardScreen(
     onOpenQuickAdd: () -> Unit,
     onViewHistory: () -> Unit,
     onOpenIntel: () -> Unit = {},
+    onAskIntelPrompt: (String) -> Unit = { onOpenIntel() },
+    onImportCsv: () -> Unit = onViewHistory,
     onEditExpense: (Expense) -> Unit = {},
     onSettleSplit: (Expense) -> Unit = {},
     onTogglePrivacy: () -> Unit = {},
@@ -111,8 +115,11 @@ fun DashboardScreen(
         ).filter { it.date.startsWith(monthKey) }.take(5)
     }
     val budgetTarget = state.settings.monthlyBudgetMinor?.takeIf { it > 0L } ?: 0L
+    val budgetPace = remember(budgetTarget, spentMinor, monthKey) {
+        if (budgetTarget > 0L) FinanceEngine.computeBudgetPace(budgetTarget, spentMinor, monthKey) else null
+    }
     val budgetRatio = if (budgetTarget > 0L) (spentMinor.toFloat() / budgetTarget.toFloat()) else 0f
-    val budgetPct = if (budgetTarget > 0L) ((spentMinor.toDouble() / budgetTarget.toDouble()) * 100.0).roundToInt() else 0
+    val budgetPct = budgetPace?.percentUsed ?: 0
     val unsettledSplits = remember(state.workspace.expenses) {
         FinanceEngine.unsettledSplits(state.workspace.expenses)
     }
@@ -164,8 +171,22 @@ fun DashboardScreen(
                     )
                     CodexGroupedCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         CodexLineRow(
+                            icon = Icons.Rounded.UploadFile,
+                            title = "1. Import a bank statement",
+                            subtitle = "Bring in CSV rows and review credits",
+                            badgeTone = CodexBadgeTone.MINT,
+                            showChevron = true,
+                            showDividerBelow = true,
+                            onClick = {
+                                manualGuideOpen = false
+                                guideSnoozedThisSession = true
+                                onImportCsv()
+                            },
+                            modifier = Modifier.testTag("guide_import_csv_btn"),
+                        )
+                        CodexLineRow(
                             icon = Icons.Rounded.Add,
-                            title = "1. Log an expense",
+                            title = "2. Or log an expense manually",
                             subtitle = "Track what you spent today",
                             badgeTone = CodexBadgeTone.PEACH,
                             showChevron = true,
@@ -178,23 +199,9 @@ fun DashboardScreen(
                             modifier = Modifier.testTag("guide_add_expense_btn"),
                         )
                         CodexLineRow(
-                            icon = Icons.Rounded.AccountBalance,
-                            title = "2. Set monthly income",
-                            subtitle = "Add your salary or payout",
-                            badgeTone = CodexBadgeTone.MINT,
-                            showChevron = true,
-                            showDividerBelow = true,
-                            onClick = {
-                                manualGuideOpen = false
-                                guideSnoozedThisSession = true
-                                onOpenPayouts()
-                            },
-                            modifier = Modifier.testTag("guide_add_payout_btn"),
-                        )
-                        CodexLineRow(
                             icon = Icons.Rounded.NotificationsActive,
                             title = "3. Set a budget cap",
-                            subtitle = "Get alerts before overspending",
+                            subtitle = "See remaining budget and spending pace",
                             badgeTone = CodexBadgeTone.LAVENDER,
                             showChevron = true,
                             onClick = {
@@ -270,7 +277,7 @@ fun DashboardScreen(
                     color = CasheroTheme.colors.card,
                     border = BorderStroke(1.dp, CasheroTheme.colors.border),
                     modifier = Modifier
-                        .heightIn(min = 42.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .clickable { showMonthPicker = true }
                         .testTag("home_month_picker"),
@@ -309,54 +316,83 @@ fun DashboardScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
                     CodexArtBanner(icon = Icons.Rounded.AccountBalanceWallet, height = 154.dp)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Start with one entry",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = CasheroTheme.colors.textPrimary,
-                        )
-                        Text(
-                            text = "Record an expense or monthly income to unlock your net cash flow and budget progress.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CasheroTheme.colors.textSecondary,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        CodexPrimaryButton(
-                            text = "Quick Add",
-                            icon = Icons.Rounded.Add,
-                            onClick = onOpenQuickAdd,
-                            modifier = Modifier.weight(1f).testTag("home_empty_quick_add"),
-                        )
-                        CodexSoftButton(
-                            text = "Monthly income",
-                            onClick = onOpenPayouts,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    CodexSoftButton(
-                        text = "View quick start guide",
-                        icon = Icons.Rounded.AutoAwesome,
-                        onClick = { manualGuideOpen = true },
-                        modifier = Modifier.testTag("home_open_guide_btn"),
+                    Text(
+                        text = "Start with your statement or one entry",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = CasheroTheme.colors.textPrimary,
+                    )
+                    Text(
+                        text = "Import a CSV bank statement to analyze spending in seconds, or log an expense manually.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CasheroTheme.colors.textSecondary,
                     )
                 }
+                CodexPrimaryButton(
+                    text = "Import bank statement (CSV)",
+                    icon = Icons.Rounded.UploadFile,
+                    onClick = onImportCsv,
+                    modifier = Modifier.testTag("home_empty_import_csv"),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    CodexSoftButton(
+                        text = "Quick Add",
+                        icon = Icons.Rounded.Add,
+                        onClick = onOpenQuickAdd,
+                        modifier = Modifier.weight(1f).testTag("home_empty_quick_add"),
+                    )
+                    CodexSoftButton(
+                        text = "Monthly income",
+                        onClick = onOpenPayouts,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                CodexSoftButton(
+                    text = "View quick start guide",
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = { manualGuideOpen = true },
+                    modifier = Modifier.testTag("home_open_guide_btn"),
+                )
             }
-            return@LazyColumn
+        }
+        return@LazyColumn
         }
 
-        // Exact Codex forest-green hero card
+        // Hero prioritizes Remaining budget when a budget is set; Net cash flow stays clearly separated below.
         item(key = "hero_balance") {
-            CodexHeroCard(
-                eyebrow = "Net cash flow",
-                primaryValue = MoneyUtils.formatOrMask(netMinor, currency, hidden),
-                hidden = hidden,
-                onTogglePrivacy = onTogglePrivacy,
-                leftLabel = "Income",
-                leftValue = MoneyUtils.formatOrMask(incomeMinor, currency, hidden),
-                rightLabel = "Expenses",
-                rightValue = MoneyUtils.formatOrMask(spentMinor, currency, hidden),
-            )
+            val pace = budgetPace
+            if (pace != null) {
+                val remaining = pace.remainingMinor
+                val heroEyebrow = if (remaining >= 0L) "Remaining budget" else "Over monthly budget"
+                val heroSubtitle = buildString {
+                    append("${pace.percentUsed}% used")
+                    if (pace.daysRemaining > 0) append(" · ${pace.daysRemaining}d left")
+                    append(" · Net ${MoneyUtils.formatOrMask(netMinor, currency, hidden)}")
+                }
+                CodexHeroCard(
+                    eyebrow = heroEyebrow,
+                    primaryValue = MoneyUtils.formatOrMask(kotlin.math.abs(remaining), currency, hidden),
+                    subtitle = heroSubtitle,
+                    hidden = hidden,
+                    onTogglePrivacy = onTogglePrivacy,
+                    leftLabel = "Income",
+                    leftValue = MoneyUtils.formatOrMask(incomeMinor, currency, hidden),
+                    rightLabel = "Expenses",
+                    rightValue = MoneyUtils.formatOrMask(spentMinor, currency, hidden),
+                )
+            } else {
+                CodexHeroCard(
+                    eyebrow = "Net cash flow",
+                    primaryValue = MoneyUtils.formatOrMask(netMinor, currency, hidden),
+                    subtitle = "Set a monthly budget to track remaining spend",
+                    hidden = hidden,
+                    onTogglePrivacy = onTogglePrivacy,
+                    leftLabel = "Income",
+                    leftValue = MoneyUtils.formatOrMask(incomeMinor, currency, hidden),
+                    rightLabel = "Expenses",
+                    rightValue = MoneyUtils.formatOrMask(spentMinor, currency, hidden),
+                )
+            }
         }
 
         // 2-col button row: + Quick Add | Monthly income
@@ -415,8 +451,14 @@ fun DashboardScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (budgetTarget > 0L) {
-                    val remaining = budgetTarget - spentMinor
+                if (budgetPace != null) {
+                    val pace = budgetPace
+                    val remaining = pace.remainingMinor
+                    val paceTint = when (pace.status) {
+                        BudgetPaceStatus.OVER, BudgetPaceStatus.FAST -> CasheroTheme.colors.red
+                        BudgetPaceStatus.UNDER, BudgetPaceStatus.ON_TRACK, BudgetPaceStatus.COMPLETED -> CasheroTheme.colors.accent
+                        BudgetPaceStatus.UPCOMING -> CasheroTheme.colors.textSecondary
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -431,30 +473,37 @@ fun DashboardScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = CasheroTheme.colors.textPrimary,
                         )
-                        Text(
-                            text = "$budgetPct%",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = if (budgetPct > 100) CasheroTheme.colors.red else CasheroTheme.colors.accent,
-                        )
+                        CodexTag(text = pace.status.label, tint = paceTint)
                     }
                     Spacer(Modifier.height(9.dp))
                     CodexProgressBar(
                         progress = budgetRatio,
                         isOverBudget = spentMinor > budgetTarget,
                     )
-                    Spacer(Modifier.height(7.dp))
-                    Text(
-                        text = if (remaining >= 0L) {
-                            "${MoneyUtils.formatOrMask(remaining, currency, hidden)} left this month"
-                        } else {
-                            "${MoneyUtils.formatOrMask(-remaining, currency, hidden)} over your monthly limit"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (remaining < 0L) CasheroTheme.colors.red else CasheroTheme.colors.textSecondary,
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (remaining >= 0L) {
+                                "${MoneyUtils.formatOrMask(remaining, currency, hidden)} left · $budgetPct% used"
+                            } else {
+                                "${MoneyUtils.formatOrMask(-remaining, currency, hidden)} over limit"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (remaining < 0L) CasheroTheme.colors.red else CasheroTheme.colors.textSecondary,
+                        )
+                        if (pace.daysRemaining > 0) {
+                            Text(
+                                text = "${pace.daysRemaining}d left",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CasheroTheme.colors.textSecondary,
+                            )
+                        }
+                    }
                 } else {
                     Text(
                         text = "No monthly spending limit set yet. Tap Limits to add one.",
@@ -569,29 +618,59 @@ fun DashboardScreen(
             }
         }
 
-        // Secondary links card: Spending by wallet, Intel insight, collapsible Daily quote
+        // Aligned wallet breakdown card
+        if (walletTotals.isNotEmpty()) {
+            item(key = "wallet_breakdown_card") {
+                CodexGroupedCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = "Spending by wallet",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = CasheroTheme.colors.textPrimary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    walletTotals.forEachIndexed { idx, (walletName, total) ->
+                        val sharePct = if (spentMinor > 0L) ((total.toDouble() / spentMinor.toDouble()) * 100.0).roundToInt() else 0
+                        CodexLineRow(
+                            icon = Icons.Rounded.AccountBalanceWallet,
+                            title = walletName,
+                            subtitle = "$sharePct% of spending",
+                            trailingText = MoneyUtils.formatOrMask(total, currency, hidden),
+                            badgeTone = CodexBadgeTone.forIndex(idx),
+                            showDividerBelow = idx < walletTotals.lastIndex,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Secondary links card: Contextual Ask Intel, top recommendation, collapsible Daily quote
         item(key = "secondary_links") {
             CodexGroupedCard(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             ) {
-                if (walletTotals.isNotEmpty()) {
-                    val walletSummary = walletTotals.take(3).joinToString(" · ") { (w, t) ->
-                        "$w ${MoneyUtils.shortOrMask(t, currency, hidden)}"
-                    }
-                    CodexLineRow(
-                        icon = Icons.Rounded.AccountBalanceWallet,
-                        title = "Spending by wallet",
-                        subtitle = walletSummary,
-                        badgeTone = CodexBadgeTone.MINT,
-                        showDividerBelow = topRecommendation != null || state.quoteVisible,
-                    )
-                }
+                CodexLineRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Explain my spending",
+                    subtitle = "Ask Intel to review ${MoneyUtils.monthLabel(monthKey)}",
+                    badgeTone = CodexBadgeTone.LAVENDER,
+                    showChevron = true,
+                    showDividerBelow = topRecommendation != null || state.quoteVisible,
+                    onClick = {
+                        onAskIntelPrompt(
+                            "Explain my spending for ${MoneyUtils.monthLabel(monthKey)}, what drives it most, and what I should adjust next."
+                        )
+                    },
+                    modifier = Modifier.testTag("home_ask_intel_explain"),
+                )
                 if (topRecommendation != null) {
                     CodexLineRow(
                         icon = Icons.Rounded.AutoAwesome,
                         title = topRecommendation.title,
                         subtitle = topRecommendation.detail,
-                        badgeTone = CodexBadgeTone.LAVENDER,
+                        badgeTone = CodexBadgeTone.MINT,
                         showChevron = true,
                         showDividerBelow = state.quoteVisible,
                         onClick = onOpenIntel,

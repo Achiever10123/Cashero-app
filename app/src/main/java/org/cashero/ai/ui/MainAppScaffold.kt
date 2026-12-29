@@ -106,6 +106,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -144,6 +146,7 @@ import org.cashero.ai.data.AuthService
 import org.cashero.ai.ui.screens.QuickAddSheet
 import org.cashero.ai.ui.screens.RecurringScreen
 import org.cashero.ai.ui.screens.SettingsScreen
+import org.cashero.ai.ui.screens.StatementImportSheet
 import org.cashero.ai.ui.screens.SubDestination
 import org.cashero.ai.ui.screens.findActivity
 import org.cashero.ai.ui.screens.signOutOfFirebase
@@ -161,7 +164,7 @@ private val NAV_TABS = listOf(
     NavTab("Home", Icons.Rounded.Home, "nav_home"),
     NavTab("History", Icons.Rounded.History, "nav_history"),
     NavTab("Insights", Icons.Rounded.Insights, "nav_insights"),
-    NavTab("Ask AI", Icons.Rounded.AutoAwesome, "nav_intel"),
+    NavTab("Ask Intel", Icons.Rounded.AutoAwesome, "nav_intel"),
     NavTab("More", Icons.Rounded.GridView, "nav_more"),
 )
 
@@ -195,6 +198,7 @@ fun MainAppScaffold(
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
     val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
+    var launchStatementAfterOnboarding by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeSubDest, state.isAdmin) {
         if (activeSubDest == SubDestination.ADMIN_PANEL && !state.isAdmin) {
@@ -274,6 +278,20 @@ fun MainAppScaffold(
                 viewModel.importCsvText(content)
             }
         }
+    }
+
+    LaunchedEffect(state.settings.onboardingComplete, launchStatementAfterOnboarding) {
+        if (state.settings.onboardingComplete && launchStatementAfterOnboarding) {
+            launchStatementAfterOnboarding = false
+            csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*"))
+        }
+    }
+
+    fun askIntelWithPrompt(prompt: String) {
+        activeSubDest = null
+        selectedTab = 3
+        viewModel.trackEvent("tab_view", screen = "intelligence")
+        viewModel.sendAssistantMessage(prompt)
     }
 
     val jsonRestoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -377,7 +395,11 @@ fun MainAppScaffold(
             initialCurrency = state.settings.currency,
             initialProfile = state.settings.profile,
             onComplete = { p, c, b -> viewModel.completeOnboarding(p, c, b) },
-            onExploreDemo = { c, p -> viewModel.enterDemoMode(c, p) }
+            onExploreDemo = { c, p -> viewModel.enterDemoMode(c, p) },
+            onStartWithStatement = { p, c, b ->
+                launchStatementAfterOnboarding = true
+                viewModel.completeOnboarding(p, c, b)
+            },
         )
         return
     }
@@ -390,7 +412,7 @@ fun MainAppScaffold(
         0 -> "Dashboard"
         1 -> "History"
         2 -> "Insights"
-        3 -> "Ask AI"
+        3 -> "Ask Intel"
         else -> "More"
     }
 
@@ -596,6 +618,7 @@ fun MainAppScaffold(
                                             viewModel.updateNotificationSettings(e, t, b, u, r, g, w, d)
                                         },
                                         onSendTestNotification = { viewModel.sendTestNotification() },
+                                        onAskIntelPrompt = { askIntelWithPrompt(it) },
                                     )
                                     SubDestination.DEBT_PLANNER -> DebtPlannerScreen(
                                         state = state,
@@ -608,6 +631,7 @@ fun MainAppScaffold(
                                             viewModel.logDebtPayment(id, amt, logExp)
                                         },
                                         onDeleteDebt = { viewModel.deleteDebt(it) },
+                                        onAskIntelPrompt = { askIntelWithPrompt(it) },
                                     )
                                     SubDestination.FREELANCER -> FreelancerScreen(
                                         state = state,
@@ -650,12 +674,14 @@ fun MainAppScaffold(
                                             }
                                         },
                                         onOpenSettings = { activeSubDest = SubDestination.SETTINGS },
+                                        onAskIntelPrompt = { askIntelWithPrompt(it) },
                                     )
                                     SubDestination.GOALS -> GoalsScreen(
                                         state = state,
                                         onAddGoal = { n, t, s, d, str -> viewModel.addGoal(n, t, s, d, str) },
                                         onContribute = { id, amt -> viewModel.contributeToGoal(id, amt) },
-                                        onDeleteGoal = { viewModel.deleteGoal(it) }
+                                        onDeleteGoal = { viewModel.deleteGoal(it) },
+                                        onAskIntelPrompt = { askIntelWithPrompt(it) },
                                     )
                                     SubDestination.RECURRING -> RecurringScreen(
                                         state = state,
@@ -762,6 +788,8 @@ fun MainAppScaffold(
                                                 selectedTab = 3
                                                 viewModel.trackEvent("tab_view", screen = "intelligence")
                                             },
+                                            onAskIntelPrompt = { askIntelWithPrompt(it) },
+                                            onImportCsv = { csvImportLauncher.launch(arrayOf("text/*", "application/csv", "*/*")) },
                                             onEditExpense = { editingExpense = it },
                                             onSettleSplit = { viewModel.settleSplit(it) },
                                             onTogglePrivacy = { viewModel.toggleHideBalances() },
@@ -785,6 +813,7 @@ fun MainAppScaffold(
                                             state = state,
                                             onSelectMonth = { viewModel.selectMonth(it) },
                                             onSelectYear = { viewModel.selectYear(it) },
+                                            onAskIntelPrompt = { askIntelWithPrompt(it) },
                                             onExportMonthlyPdf = {
                                                 guardExport {
                                                     runCatching {
@@ -965,57 +994,24 @@ fun MainAppScaffold(
     }
 
     pendingCsvImport?.let { preview ->
-        val newCount = preview.toAdd.size
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissCsvImportPreview() },
-            shape = RoundedCornerShape(22.dp),
-            containerColor = CasheroTheme.colors.card,
-            title = { Text("Preview CSV Import", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = CasheroTheme.colors.cardAlt,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text("Ready to import: $newCount new expense(s)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = CasheroTheme.colors.green)
-                            Text("Skipped duplicates: ${preview.duplicateCount}", style = MaterialTheme.typography.labelMedium)
-                            if (preview.ignoredCredits > 0) {
-                                Text("Ignored credit/positive rows: ${preview.ignoredCredits}", style = MaterialTheme.typography.labelMedium)
-                            }
-                            if (preview.errorCount > 0) {
-                                Text("Rows with errors: ${preview.errorCount}", style = MaterialTheme.typography.labelMedium, color = CasheroTheme.colors.red)
-                            }
-                        }
-                    }
-                    if (preview.sampleErrors.isNotEmpty()) {
-                        Text(
-                            preview.sampleErrors.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CasheroTheme.colors.textMuted,
-                        )
-                    }
-                }
+        val monthKey = state.activeMonthKey
+        val currMonthSpent = org.cashero.ai.domain.FinanceEngine.monthExpenses(state.workspace, monthKey).sumOf { it.amountMinor }
+        val currMonthIncome = org.cashero.ai.domain.FinanceEngine.monthIncomeMinor(state.workspace, monthKey)
+        StatementImportSheet(
+            preview = preview,
+            currencyCode = state.settings.currency,
+            currentMonthSpentMinor = currMonthSpent,
+            currentMonthIncomeMinor = currMonthIncome,
+            monthlyBudgetMinor = state.settings.monthlyBudgetMinor,
+            onToggleExpenseIncluded = { viewModel.toggleCsvExpenseIncluded(it) },
+            onUpdateExpenseCategory = { id, cat -> viewModel.updateCsvExpenseCategory(id, cat) },
+            onUpdateCreditClassification = { id, cls -> viewModel.updateCsvCreditClassification(id, cls) },
+            onAskIntelClassify = { prompt ->
+                viewModel.dismissCsvImportPreview()
+                askIntelWithPrompt(prompt)
             },
-            confirmButton = {
-                Button(
-                    enabled = newCount > 0,
-                    onClick = { viewModel.confirmPendingCsvImport() },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.testTag("confirm_csv_import_btn"),
-                ) {
-                    Text(if (newCount > 0) "Import $newCount Row(s)" else "Nothing New")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissCsvImportPreview() }) {
-                    Text("Cancel")
-                }
-            },
+            onConfirm = { viewModel.confirmPendingCsvImport() },
+            onDismiss = { viewModel.dismissCsvImportPreview() },
         )
     }
 
@@ -1466,6 +1462,7 @@ private fun SlidingPillBottomBar(
                                 role = Role.Tab,
                                 onClick = { onSelect(idx) }
                             )
+                            .semantics { this.selected = selected }
                             .testTag(tab.testTag),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center

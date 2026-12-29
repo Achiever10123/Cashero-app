@@ -203,7 +203,8 @@ fun HistoryScreen(
             OutlinedTextField(
                 value = filters.query,
                 onValueChange = { onUpdateFilters(filters.copy(query = it)) },
-                placeholder = { Text("Search expenses and income") },
+                label = { Text("Search transactions") },
+                placeholder = { Text("Merchant, note, or category") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (filters.query.isNotEmpty()) {
@@ -234,7 +235,7 @@ fun HistoryScreen(
                     modifier = Modifier.weight(1f),
                 )
                 CodexPillChip(
-                    text = "Import CSV",
+                    text = "Import statement",
                     icon = Icons.Rounded.UploadFile,
                     onClick = onImportCsv,
                     modifier = Modifier.weight(1f),

@@ -174,6 +174,78 @@ object FinanceEngine {
             .entries.sortedByDescending { it.value }
             .map { it.key to it.value }
 
+    fun quickBudgetPresets(currencyCode: String): List<String> = when (currencyCode.uppercase()) {
+        "NGN" -> listOf("50000", "100000", "250000", "500000")
+        "JPY" -> listOf("50000", "100000", "200000", "350000")
+        "INR" -> listOf("15000", "30000", "60000", "100000")
+        else -> listOf("500", "1000", "2000", "3500")
+    }
+
+    fun computeBudgetPace(
+        budgetMinor: Long,
+        spentMinor: Long,
+        monthKey: String,
+        today: LocalDate = LocalDate.now(),
+    ): BudgetPaceSummary {
+        val (year, zeroMonth) = MoneyUtils.parseMonthKey(monthKey)
+        val ym = YearMonth.of(year, zeroMonth + 1)
+        val daysInMonth = ym.lengthOfMonth()
+        val currentYm = YearMonth.from(today)
+        val remainingMinor = budgetMinor - spentMinor
+        val percentUsed = if (budgetMinor > 0L) {
+            ((spentMinor.toDouble() / budgetMinor.toDouble()) * 100.0).roundToInt()
+        } else 0
+
+        val daysElapsed: Int
+        val daysRemaining: Int
+        val status: BudgetPaceStatus
+        val expectedByNow: Long
+        val dailyRemaining: Long
+
+        when {
+            ym.isBefore(currentYm) -> {
+                daysElapsed = daysInMonth
+                daysRemaining = 0
+                expectedByNow = budgetMinor
+                dailyRemaining = 0L
+                status = if (spentMinor > budgetMinor) BudgetPaceStatus.OVER else BudgetPaceStatus.COMPLETED
+            }
+            ym.isAfter(currentYm) -> {
+                daysElapsed = 0
+                daysRemaining = daysInMonth
+                expectedByNow = 0L
+                dailyRemaining = if (daysInMonth > 0 && remainingMinor > 0L) remainingMinor / daysInMonth else 0L
+                status = BudgetPaceStatus.UPCOMING
+            }
+            else -> {
+                daysElapsed = today.dayOfMonth.coerceIn(1, daysInMonth)
+                daysRemaining = (daysInMonth - daysElapsed).coerceAtLeast(0)
+                expectedByNow = ((budgetMinor.toDouble() * daysElapsed.toDouble()) / daysInMonth.toDouble()).roundToLong()
+                val divisor = (daysRemaining + 1).coerceAtLeast(1)
+                dailyRemaining = if (remainingMinor > 0L) remainingMinor / divisor else 0L
+                status = when {
+                    spentMinor > budgetMinor -> BudgetPaceStatus.OVER
+                    expectedByNow > 0L && spentMinor > (expectedByNow * 1.12).roundToLong() -> BudgetPaceStatus.FAST
+                    expectedByNow > 0L && spentMinor < (expectedByNow * 0.85).roundToLong() -> BudgetPaceStatus.UNDER
+                    else -> BudgetPaceStatus.ON_TRACK
+                }
+            }
+        }
+
+        return BudgetPaceSummary(
+            budgetMinor = budgetMinor,
+            spentMinor = spentMinor,
+            remainingMinor = remainingMinor,
+            percentUsed = percentUsed,
+            daysElapsed = daysElapsed,
+            daysInMonth = daysInMonth,
+            daysRemaining = daysRemaining,
+            expectedSpentByNowMinor = expectedByNow,
+            dailyRemainingMinor = dailyRemaining,
+            status = status,
+        )
+    }
+
     fun unsettledSplits(expenses: List<Expense>): List<Expense> =
         expenses.filter { it.splitOwedMinor > 0L && !it.splitSettled }
             .sortedByDescending { it.date }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.cashero.ai.domain.FinanceEngine
 import org.cashero.ai.domain.SupportedCurrency
 import org.cashero.ai.ui.components.CodexArtBanner
 import org.cashero.ai.ui.components.CodexGroupedCard
@@ -66,6 +68,9 @@ fun OnboardingScreen(
     initialProfile: String,
     onComplete: (profile: String, currency: String, budgetInput: String) -> Unit,
     onExploreDemo: (currency: String, profile: String) -> Unit,
+    onStartWithStatement: (profile: String, currency: String, budgetInput: String) -> Unit = { p, c, b ->
+        onComplete(p, c, b)
+    },
 ) {
     val c = CasheroTheme.colors
     var profile by remember { mutableStateOf(initialProfile) }
@@ -73,7 +78,7 @@ fun OnboardingScreen(
     var budget by remember { mutableStateOf("") }
     var currencyMenuOpen by remember { mutableStateOf(false) }
 
-    val quickBudgets = remember { listOf("500", "1000", "2000", "3500") }
+    val quickBudgets = remember(currency.code) { FinanceEngine.quickBudgetPresets(currency.code) }
 
     Box(
         modifier = Modifier
@@ -101,7 +106,7 @@ fun OnboardingScreen(
                     color = c.textPrimary,
                 )
                 Text(
-                    text = "Pick the mode that fits you best. You can update every preference anytime in Settings.",
+                    text = "Start fast by importing a bank statement, track manually, or explore sample data first.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.textSecondary,
                 )
@@ -214,13 +219,26 @@ fun OnboardingScreen(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "4. Choose how to start",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
                 CodexPrimaryButton(
-                    text = "Start using Cashero",
+                    text = "Import bank statement (recommended)",
+                    icon = Icons.Rounded.UploadFile,
+                    onClick = { onStartWithStatement(profile, currency.code, budget) },
+                    modifier = Modifier.testTag("onboarding_import_statement_button"),
+                )
+                CodexSoftButton(
+                    text = "Start tracking manually",
                     onClick = { onComplete(profile, currency.code, budget) },
                     modifier = Modifier.testTag("onboarding_start_button"),
                 )
                 CodexSoftButton(
-                    text = "Try with sample data first",
+                    text = "Explore sample data first",
                     onClick = { onExploreDemo(currency.code, profile) },
                     modifier = Modifier.testTag("onboarding_demo_button"),
                 )

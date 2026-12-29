@@ -20,10 +20,21 @@ import java.math.RoundingMode
 import java.time.LocalDate
 import kotlin.math.abs
 
+data class StatementCreditRow(
+    val id: String,
+    val date: String,
+    val amountMinor: Long,
+    val description: String,
+    val wallet: String,
+    val suggestedClassification: CreditClassification,
+)
+
 data class CsvImportResult(
     val expenses: List<Expense>,
     val errors: List<String>,
     val ignoredCount: Int,
+    val credits: List<StatementCreditRow> = emptyList(),
+    val uncertainExpenseIds: Set<String> = emptySet(),
 )
 
 data class BackupPreviewSummary(
@@ -134,12 +145,16 @@ object CsvAndBackupUtils {
 
     fun parseTransactionCsv(text: String, accountCurrency: String): CsvImportResult {
         val cleanText = text.removePrefix("\uFEFF")
+        if (cleanText.toByteArray(Charsets.UTF_8).size > 5 * 1024 * 1024) {
+            return CsvImportResult(emptyList(), listOf("CSV file is too large (max 5 MB)."), 0)
+        }
         val firstLine = cleanText.lineSequence().firstOrNull { it.isNotBlank() }
             ?: return CsvImportResult(emptyList(), listOf("CSV file is empty."), 0)
         val delimiter = listOf(',', ';', '\t').maxByOrNull { d -> firstLine.count { it == d } } ?: ','
 
         val rows = cleanText.lineSequence()
             .filter { it.isNotBlank() }
+            .take(5_001)
             .map { parseCsvLine(it, delimiter) }
             .toList()
         if (rows.isEmpty()) return CsvImportResult(emptyList(), listOf("CSV needs a header row."), 0)
@@ -149,33 +164,66 @@ object CsvAndBackupUtils {
         val amountIdx = headers.indexOfFirst { it in listOf("amount", "transactionamount") }
         val debitIdx = headers.indexOfFirst { it in listOf("debit", "withdrawal", "withdrawals") }
         val creditIdx = headers.indexOfFirst { it in listOf("credit", "deposit", "deposits") }
-        if (dateIdx < 0 || (amountIdx < 0 && debitIdx < 0)) {
+        if (dateIdx < 0 || (amountIdx < 0 && debitIdx < 0 && creditIdx < 0)) {
             return CsvImportResult(emptyList(), listOf("CSV needs a Date column and an Amount/Debit column."), 0)
         }
         val catIdx = headers.indexOfFirst { it in listOf("category", "transactioncategory") }
-        val noteIdx = headers.indexOfFirst { it in listOf("note", "description", "memo", "details", "merchant", "name") }
+        val noteIdx = headers.indexOfFirst { it in listOf("note", "description", "memo", "details", "merchant", "name", "narration") }
         val tagsIdx = headers.indexOfFirst { it in listOf("tags", "tag", "labels") }
         val typeIdx = headers.indexOfFirst { it in listOf("type", "transactiontype") }
+        val walletIdx = headers.indexOfFirst { it in listOf("wallet", "account", "paymentmethod", "source") }
 
         val expenses = mutableListOf<Expense>()
+        val credits = mutableListOf<StatementCreditRow>()
+        val uncertainExpenseIds = mutableSetOf<String>()
         val errors = mutableListOf<String>()
         var ignored = 0
 
         for (i in 1 until rows.size) {
             val row = rows[i]
             val type = row.getOrNull(typeIdx)?.trim()?.lowercase().orEmpty()
-            if (Regex("^(credit|deposit|refund|income)$").matches(type)) {
-                ignored++
-                continue
-            }
             val rawDate = row.getOrNull(dateIdx)?.trim().orEmpty()
             val parsedDate = parseFlexibleDate(rawDate)
-            val rawAmount = when {
-                debitIdx >= 0 && !row.getOrNull(debitIdx).isNullOrBlank() -> row[debitIdx]
-                debitIdx >= 0 && creditIdx >= 0 && !row.getOrNull(creditIdx).isNullOrBlank() -> {
-                    ignored++
-                    continue
+            val note = row.getOrNull(noteIdx)?.trim().orEmpty().take(500)
+            val walletRaw = row.getOrNull(walletIdx)?.trim().orEmpty()
+            val wallet = if (walletRaw.isNotBlank()) WalletType.fromLabel(walletRaw).label else "Bank"
+
+            val hasCreditType = Regex("^(credit|deposit|refund|income|inflow)$").matches(type)
+            val creditAmountStr = if (creditIdx >= 0) row.getOrNull(creditIdx)?.trim().orEmpty() else ""
+            val debitAmountStr = if (debitIdx >= 0) row.getOrNull(debitIdx)?.trim().orEmpty() else ""
+
+            val isCreditRow = when {
+                hasCreditType -> true
+                debitIdx >= 0 && creditIdx >= 0 && debitAmountStr.isBlank() && creditAmountStr.isNotBlank() -> true
+                else -> false
+            }
+
+            if (isCreditRow) {
+                val rawCreditAmount = when {
+                    creditAmountStr.isNotBlank() -> creditAmountStr
+                    amountIdx >= 0 -> row.getOrNull(amountIdx).orEmpty()
+                    else -> ""
                 }
+                val parsedCredit = parseFlexibleAmount(rawCreditAmount, accountCurrency)
+                if (parsedDate != null && parsedCredit != null && parsedCredit != 0L) {
+                    val suggested = suggestCreditClassification(note, type)
+                    credits += StatementCreditRow(
+                        id = FinanceEngine.newId(),
+                        date = parsedDate,
+                        amountMinor = abs(parsedCredit),
+                        description = note.ifBlank { "Incoming transaction" },
+                        wallet = wallet,
+                        suggestedClassification = suggested,
+                    )
+                    ignored++
+                } else {
+                    errors += "Row ${i + 1}: invalid credit date or amount."
+                }
+                continue
+            }
+
+            val rawAmount = when {
+                debitIdx >= 0 && debitAmountStr.isNotBlank() -> debitAmountStr
                 amountIdx >= 0 -> row.getOrNull(amountIdx).orEmpty()
                 else -> ""
             }
@@ -184,9 +232,11 @@ object CsvAndBackupUtils {
                 errors += "Row ${i + 1}: invalid date or amount."
                 continue
             }
-            val note = row.getOrNull(noteIdx)?.trim().orEmpty().take(500)
-            val category = row.getOrNull(catIdx)?.trim()?.takeIf { it.isNotEmpty() }
-                ?: IntelligenceEngine.inferCategory(note)
+            val explicitCategory = row.getOrNull(catIdx)?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedCategory = explicitCategory
+                ?.let { ExpenseCategory.fromLabel(it).label }
+                ?: ExpenseCategory.fromLabel(IntelligenceEngine.inferCategory(note)).label
+            val isUncertain = explicitCategory == null && resolvedCategory == ExpenseCategory.OTHER.label
             val tags = row.getOrNull(tagsIdx)
                 ?.split(Regex("[,;|]"))
                 ?.map { it.trim() }
@@ -194,17 +244,38 @@ object CsvAndBackupUtils {
                 ?.take(20)
                 ?: emptyList()
 
+            val expId = FinanceEngine.newId()
+            if (isUncertain) uncertainExpenseIds += expId
             expenses += Expense(
-                id = FinanceEngine.newId(),
+                id = expId,
                 amountMinor = abs(parsedAmount),
                 currency = accountCurrency,
-                category = ExpenseCategory.fromLabel(category).label,
+                category = resolvedCategory,
                 date = parsedDate,
                 note = note,
                 tags = tags,
+                wallet = wallet,
             )
         }
-        return CsvImportResult(expenses, errors, ignored)
+        return CsvImportResult(
+            expenses = expenses,
+            errors = errors,
+            ignoredCount = ignored,
+            credits = credits,
+            uncertainExpenseIds = uncertainExpenseIds,
+        )
+    }
+
+    private fun suggestCreditClassification(description: String, type: String): CreditClassification {
+        val text = "$type $description".lowercase()
+        return when {
+            Regex("salary|payroll|wage|stipend").containsMatchIn(text) -> CreditClassification.SALARY
+            Regex("invoice|client|freelance|gig|payout|upwork|fiverr|contract").containsMatchIn(text) -> CreditClassification.FREELANCE_INCOME
+            Regex("refund|reversal|cashback|chargeback|returned").containsMatchIn(text) -> CreditClassification.REFUND
+            Regex("transfer|self|own account|wallet top|savings move").containsMatchIn(text) -> CreditClassification.PERSONAL_TRANSFER
+            Regex("split|repay|friend|owe|lunch back").containsMatchIn(text) -> CreditClassification.FRIEND_REPAYMENT
+            else -> CreditClassification.IGNORE
+        }
     }
 
     private fun parseCsvLine(line: String, delimiter: Char): List<String> {

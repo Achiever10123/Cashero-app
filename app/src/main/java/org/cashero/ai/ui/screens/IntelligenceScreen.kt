@@ -226,23 +226,75 @@ fun IntelligenceScreen(
                                     color = CasheroTheme.colors.textSecondary,
                                 )
                                 else -> {
-                                    val actionSummary = buildString {
-                                        append(action.type.replace("-", " ").replaceFirstChar { it.uppercase() })
-                                        if (action.amountMinor > 0L) {
-                                            append(" · ")
-                                            append(MoneyUtils.formatMinor(action.amountMinor, state.settings.currency))
-                                        }
-                                        val detail = action.goalName.ifBlank { action.description }
-                                        if (detail.isNotBlank()) {
-                                            append(" (")
-                                            append(detail)
-                                            append(")")
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = CasheroTheme.colors.cardAlt,
+                                        border = BorderStroke(1.dp, CasheroTheme.colors.border),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Text(
+                                                text = "Review before applying",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = CasheroTheme.colors.accent,
+                                            )
+                                            if (action.sourceQuestion.isNotBlank()) {
+                                                Text(
+                                                    text = "Request: ${action.sourceQuestion}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = CasheroTheme.colors.textSecondary,
+                                                )
+                                            }
+                                            Text(
+                                                text = "Action: ${action.type.replace("-", " ").replaceFirstChar { it.uppercase() }}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = CasheroTheme.colors.textPrimary,
+                                            )
+                                            if (action.category.isNotBlank()) {
+                                                Text(
+                                                    text = "Category: ${action.category}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = CasheroTheme.colors.textPrimary,
+                                                )
+                                            }
+                                            if (action.periodLabel.isNotBlank() || action.date.isNotBlank()) {
+                                                val periodText = action.periodLabel.ifBlank { action.date }
+                                                Text(
+                                                    text = "Period: $periodText",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = CasheroTheme.colors.textPrimary,
+                                                )
+                                            }
+                                            if (action.amountMinor > 0L) {
+                                                Text(
+                                                    text = "Amount: ${MoneyUtils.formatMinor(action.amountMinor, state.settings.currency)}",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = CasheroTheme.colors.textPrimary,
+                                                )
+                                            }
+                                            val detail = action.goalName.ifBlank { action.description }
+                                            if (detail.isNotBlank()) {
+                                                Text(
+                                                    text = "Details: $detail",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = CasheroTheme.colors.textSecondary,
+                                                )
+                                            }
+                                            if (action.reason.isNotBlank()) {
+                                                Text(
+                                                    text = "Why: ${action.reason}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = CasheroTheme.colors.textSecondary,
+                                                )
+                                            }
                                         }
                                     }
-                                    CodexHintBox(
-                                        text = "Review before applying: $actionSummary",
-                                        isWarning = true,
-                                    )
                                     Spacer(Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                         CodexPrimaryButton(

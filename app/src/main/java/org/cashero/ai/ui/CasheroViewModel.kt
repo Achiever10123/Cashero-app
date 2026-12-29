@@ -87,6 +87,8 @@ data class PendingCsvImportState(
     val ignoredCredits: Int,
     val errorCount: Int,
     val sampleErrors: List<String>,
+    val expenseDrafts: List<org.cashero.ai.domain.StatementExpenseDraft> = emptyList(),
+    val creditDrafts: List<org.cashero.ai.domain.StatementCreditDraft> = emptyList(),
 )
 
 data class CasheroUiState(
@@ -2101,36 +2103,97 @@ class CasheroViewModel(
         viewModelScope.launch { repository.clearNotifications(isDemo()) }
     }
 
-    // ─── CSV Import / JSON Backup Restore (with Preview Gates) ─────
+    // ─── CSV Import / JSON Backup Restore (with Interactive Review) ─────
     fun stageCsvImport(csvContent: String) {
         if (isDemo()) {
-            emitMessage("Exit demo mode before importing CSV files.")
+            emitMessage("Exit demo mode before importing a bank statement.")
             return
         }
         viewModelScope.launch(Dispatchers.Default) {
             val result = CsvAndBackupUtils.parseTransactionCsv(csvContent, currency())
-            if (result.expenses.isEmpty()) {
-                emitMessage(result.errors.firstOrNull() ?: "No valid expenses found in CSV.")
+            if (result.expenses.isEmpty() && result.credits.isEmpty()) {
+                emitMessage(result.errors.firstOrNull() ?: "No valid transactions found in CSV.")
                 return@launch
             }
             val existingKeys = uiState.value.workspace.expenses.map {
                 val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
                 "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey"
             }.toSet()
-            val unique = result.expenses.filter {
-                val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
-                "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey" !in existingKeys
+            val expenseDrafts = result.expenses.map { exp ->
+                val walletKey = exp.wallet.trim().lowercase().ifBlank { "cash" }
+                val key = "${exp.date}|${exp.amountMinor}|${exp.category.lowercase()}|${exp.note.trim().lowercase()}|$walletKey"
+                val isDup = key in existingKeys
+                val isUncertain = exp.id in result.uncertainExpenseIds
+                org.cashero.ai.domain.StatementExpenseDraft(
+                    id = exp.id,
+                    expense = exp,
+                    isDuplicate = isDup,
+                    isUncertainCategory = isUncertain,
+                    included = !isDup,
+                )
             }
-            val duplicates = result.expenses.size - unique.size
+            val creditDrafts = result.credits.map { credit ->
+                org.cashero.ai.domain.StatementCreditDraft(
+                    id = credit.id,
+                    date = credit.date,
+                    amountMinor = credit.amountMinor,
+                    description = credit.description,
+                    wallet = credit.wallet,
+                    classification = credit.suggestedClassification,
+                )
+            }
+            val unique = expenseDrafts.filter { !it.isDuplicate }.map { it.expense }
+            val duplicates = expenseDrafts.count { it.isDuplicate }
             _pendingCsvImport.value = PendingCsvImportState(
-                totalParsed = result.expenses.size,
+                totalParsed = result.expenses.size + result.credits.size,
                 toAdd = unique,
                 duplicateCount = duplicates,
-                ignoredCredits = result.ignoredCount,
+                ignoredCredits = result.credits.size,
                 errorCount = result.errors.size,
-                sampleErrors = result.errors.take(4),
+                sampleErrors = result.errors.take(6),
+                expenseDrafts = expenseDrafts,
+                creditDrafts = creditDrafts,
             )
         }
+    }
+
+    fun toggleCsvExpenseIncluded(expenseId: String) {
+        val current = _pendingCsvImport.value ?: return
+        val updated = current.expenseDrafts.map { item ->
+            if (item.id == expenseId) item.copy(included = !item.included) else item
+        }
+        _pendingCsvImport.value = current.copy(
+            expenseDrafts = updated,
+            toAdd = updated.filter { it.included }.map { it.expense },
+        )
+    }
+
+    fun updateCsvExpenseCategory(expenseId: String, categoryLabel: String) {
+        val current = _pendingCsvImport.value ?: return
+        val normalized = ExpenseCategory.fromLabel(categoryLabel).label
+        val updated = current.expenseDrafts.map { item ->
+            if (item.id == expenseId) {
+                item.copy(
+                    expense = item.expense.copy(category = normalized),
+                    isUncertainCategory = false,
+                )
+            } else item
+        }
+        _pendingCsvImport.value = current.copy(
+            expenseDrafts = updated,
+            toAdd = updated.filter { it.included }.map { it.expense },
+        )
+    }
+
+    fun updateCsvCreditClassification(
+        creditId: String,
+        classification: org.cashero.ai.domain.CreditClassification,
+    ) {
+        val current = _pendingCsvImport.value ?: return
+        val updated = current.creditDrafts.map { item ->
+            if (item.id == creditId) item.copy(classification = classification) else item
+        }
+        _pendingCsvImport.value = current.copy(creditDrafts = updated)
     }
 
     fun dismissCsvImportPreview() {
@@ -2141,13 +2204,39 @@ class CasheroViewModel(
         val pending = _pendingCsvImport.value ?: return
         _pendingCsvImport.value = null
         viewModelScope.launch {
-            if (pending.toAdd.isNotEmpty()) {
-                repository.saveExpenses(pending.toAdd, isDemo = false)
-                pending.toAdd.forEach { expense ->
+            val selectedExpenses = if (pending.expenseDrafts.isNotEmpty()) {
+                pending.expenseDrafts.filter { it.included }.map { it.expense }
+            } else {
+                pending.toAdd
+            }
+            val incomeCredits = pending.creditDrafts.filter { it.classification.countsAsIncome }
+            val curr = currency()
+            if (selectedExpenses.isNotEmpty()) {
+                repository.saveExpenses(selectedExpenses, isDemo = false)
+                selectedExpenses.forEach { expense ->
                     mirrorToCloud(demo = false) { cloudSync.pushExpense(expense) }
                 }
             }
-            emitMessage("Imported ${pending.toAdd.size} expenses (${pending.duplicateCount} duplicates skipped, ${pending.ignoredCredits} credits ignored).")
+            incomeCredits.forEach { credit ->
+                val record = IncomeRecord(
+                    id = FinanceEngine.newId(),
+                    description = "${credit.classification.label}: ${credit.description}".take(300),
+                    amountMinor = credit.amountMinor,
+                    currency = curr,
+                    date = credit.date,
+                    exchangeRate = 1.0,
+                    baseAmountMinor = credit.amountMinor,
+                    baseCurrency = curr,
+                )
+                repository.saveIncomeRecord(record, isDemo = false)
+                mirrorToCloud(demo = false) { cloudSync.pushIncomeRecord(record) }
+            }
+            val skippedDuplicates = pending.expenseDrafts.count { it.isDuplicate && !it.included }
+            val excludedCredits = pending.creditDrafts.count { !it.classification.countsAsIncome }
+            emitMessage(
+                "Imported ${selectedExpenses.size} expense(s) and ${incomeCredits.size} income credit(s) " +
+                    "($skippedDuplicates duplicate(s) skipped, $excludedCredits credit(s) excluded)."
+            )
         }
     }
 

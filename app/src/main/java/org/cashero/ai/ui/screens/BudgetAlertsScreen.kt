@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -79,6 +80,7 @@ fun BudgetAlertsScreen(
         dailyReminder: Boolean?,
     ) -> Unit,
     onSendTestNotification: () -> Unit,
+    onAskIntelPrompt: (String) -> Unit = {},
 ) {
     val c = CasheroTheme.colors
     val context = LocalContext.current
@@ -225,6 +227,19 @@ fun BudgetAlertsScreen(
                         }
                     }
                 }
+            }
+
+            item(key = "budget_ask_intel") {
+                CodexSoftButton(
+                    text = "Help me create a realistic budget",
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = {
+                        onAskIntelPrompt(
+                            "Help me create a realistic monthly budget and category caps based on my income and spending history."
+                        )
+                    },
+                    modifier = Modifier.testTag("budget_ask_intel_btn"),
+                )
             }
         } else {
             item(key = "perm_status") {

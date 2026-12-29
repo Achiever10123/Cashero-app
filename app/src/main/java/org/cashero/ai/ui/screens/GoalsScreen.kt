@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Flag
@@ -60,6 +61,7 @@ fun GoalsScreen(
     onAddGoal: (name: String, target: String, saved: String, deadline: String, streamId: String?) -> Unit,
     onContribute: (goalId: String, amount: String) -> Unit,
     onDeleteGoal: (String) -> Unit,
+    onAskIntelPrompt: (String) -> Unit = {},
 ) {
     val c = CasheroTheme.colors
     val currency = state.settings.currency
@@ -201,9 +203,23 @@ fun GoalsScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     CodexSoftButton(
-                        text = "Add funds",
+                        text = "Record savings",
                         icon = Icons.Rounded.Add,
                         onClick = { contributeTarget = goal },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CodexSoftButton(
+                        text = "Help me reach this goal",
+                        icon = Icons.Rounded.AutoAwesome,
+                        onClick = {
+                            val leftText = MoneyUtils.formatMinor(remainingMinor, currency)
+                            onAskIntelPrompt(
+                                "Help me reach my savings goal \"${goal.name}\" ($leftText remaining" +
+                                    (if (goal.deadline.isNotBlank()) ", deadline ${goal.deadline}" else "") +
+                                    "). Suggest a realistic weekly or monthly plan based on my budget and spending."
+                            )
+                        },
+                        modifier = Modifier.testTag("goal_ask_intel_btn"),
                     )
                 }
             }

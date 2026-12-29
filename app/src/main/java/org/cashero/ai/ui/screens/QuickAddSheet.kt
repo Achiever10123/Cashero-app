@@ -502,10 +502,9 @@ fun QuickAddSheet(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CodexPrimaryButton(
-                        text = "Enter ${baseCurrency.code} amount",
+                        text = "Keep amount in ${baseCurrency.code}",
                         onClick = {
                             entryCurrencyCode = baseCurrency.code
-                            amount = ""
                             showFxPanel = false
                         },
                     )

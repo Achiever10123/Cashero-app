@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -85,6 +86,7 @@ fun DebtPlannerScreen(
     ) -> Unit,
     onLogPayment: (debtId: String, amountInput: String, recordExpense: Boolean) -> Unit,
     onDeleteDebt: (String) -> Unit,
+    onAskIntelPrompt: (String) -> Unit = {},
 ) {
     val c = CasheroTheme.colors
     val hidden = LocalPrivacyMode.current
@@ -284,6 +286,18 @@ fun DebtPlannerScreen(
                     DebtTimelineChartCard(
                         comparison = comparison,
                         currencyCode = currency,
+                    )
+                }
+                item(key = "debt_ask_intel") {
+                    CodexSoftButton(
+                        text = "Explain these repayment options",
+                        icon = Icons.Rounded.AutoAwesome,
+                        onClick = {
+                            onAskIntelPrompt(
+                                "Compare my Snowball and Avalanche debt repayment plans, estimated duration, and interest cost, and explain which fits my cash flow better."
+                            )
+                        },
+                        modifier = Modifier.testTag("debt_ask_intel_btn"),
                     )
                 }
             }

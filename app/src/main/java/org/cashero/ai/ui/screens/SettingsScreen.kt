@@ -242,13 +242,16 @@ fun SettingsScreen(
                 SettingsSection.CURRENCY -> {
                     item(key = "sub_currency") {
                         var currencyMenuOpen by remember { mutableStateOf(false) }
+                        var draftCurrency by remember(s.currency) { mutableStateOf(s.currency) }
+                        var draftProfile by remember(s.profile) { mutableStateOf(s.profile) }
                         var budgetInput by remember(s.monthlyBudgetMinor, s.currency) {
                             mutableStateOf(s.monthlyBudgetMinor?.let { MoneyUtils.minorToPlainInput(it, s.currency) }.orEmpty())
                         }
+                        val selectedCurr = SupportedCurrency.fromCode(draftCurrency)
                         CodexGroupedCard {
                             ExposedDropdownMenuBox(currencyMenuOpen, { currencyMenuOpen = !currencyMenuOpen }) {
                                 OutlinedTextField(
-                                    value = "${curr.code} - ${curr.displayName} (${curr.symbol})",
+                                    value = "${selectedCurr.code} - ${selectedCurr.displayName} (${selectedCurr.symbol})",
                                     onValueChange = {},
                                     readOnly = true,
                                     label = { Text("Currency") },
@@ -261,7 +264,10 @@ fun SettingsScreen(
                                     SupportedCurrency.entries.forEach { option ->
                                         DropdownMenuItem(
                                             text = { Text("${option.code} - ${option.displayName} (${option.symbol})") },
-                                            onClick = { onSetCurrency(option.code); currencyMenuOpen = false },
+                                            onClick = {
+                                                draftCurrency = option.code
+                                                currencyMenuOpen = false
+                                            },
                                         )
                                     }
                                 }
@@ -271,23 +277,39 @@ fun SettingsScreen(
                             Spacer(Modifier.height(8.dp))
                             CodexSegmentedControl(
                                 options = listOf("Personal", "Freelancer"),
-                                selectedIndex = if (s.profile == "freelancer") 1 else 0,
-                                onSelect = { onSetProfile(if (it == 1) "freelancer" else "personal") },
+                                selectedIndex = if (draftProfile == "freelancer") 1 else 0,
+                                onSelect = { draftProfile = if (it == 1) "freelancer" else "personal" },
                             )
                             Spacer(Modifier.height(14.dp))
                             OutlinedTextField(
                                 value = budgetInput,
                                 onValueChange = { budgetInput = it },
-                                label = { Text("Monthly budget (${curr.code})") },
+                                label = { Text("Monthly budget (${selectedCurr.code})") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Spacer(Modifier.height(10.dp))
-                            CodexPrimaryButton(
-                                text = "Save monthly budget",
-                                onClick = { onSetBudget(budgetInput) },
-                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CodexSoftButton(
+                                    text = "Cancel",
+                                    onClick = { activeSection = null },
+                                    modifier = Modifier.weight(0.8f),
+                                )
+                                CodexPrimaryButton(
+                                    text = "Save changes",
+                                    onClick = {
+                                        if (draftCurrency != s.currency) onSetCurrency(draftCurrency)
+                                        if (draftProfile != s.profile) onSetProfile(draftProfile)
+                                        onSetBudget(budgetInput)
+                                        activeSection = null
+                                    },
+                                    modifier = Modifier.weight(1.2f).testTag("settings_currency_save_btn"),
+                                )
+                            }
                         }
                     }
                 }
