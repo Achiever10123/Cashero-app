@@ -142,8 +142,13 @@ object PdfStatementParser {
                     }
                 } else {
                     val refreshErr = refreshed.exceptionOrNull()
+                    val refreshDetail = "Token refresh failed: ${refreshErr?.javaClass?.simpleName}: ${refreshErr?.message.orEmpty().ifBlank { "unknown" }}"
                     throw IllegalStateException(
-                        "${msg.ifBlank { "Firebase App Check token is invalid." }} Token refresh failed: ${refreshErr?.javaClass?.simpleName}: ${refreshErr?.message.orEmpty().ifBlank { "unknown" }}",
+                        formatAppCheckFailureMessage(
+                            mode = activeAppCheckModeLabel,
+                            detail = msg.ifBlank { "Firebase App Check token is invalid" },
+                            refreshOutcome = refreshDetail,
+                        ),
                         e,
                     )
                 }

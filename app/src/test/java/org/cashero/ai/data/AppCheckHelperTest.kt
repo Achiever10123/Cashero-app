@@ -90,4 +90,35 @@ class AppCheckHelperTest {
         assertNull(sanitizeDebugToken("a".repeat(257)))
         assertEquals("abc-123", sanitizeDebugToken("  abc-123  "))
     }
+
+    @Test
+    fun detectsThrottleErrorsAndFormatsFriendlyMessage() {
+        assertTrue(isAppCheckThrottleMessage("FirebaseException: Too many attempts."))
+        assertTrue(isAppCheckThrottleMessage("appCheck/throttled"))
+        assertTrue(isAppCheckThrottleMessage("HTTP 429 rate limit"))
+        assertFalse(isAppCheckThrottleMessage("Firebase App Check token is invalid"))
+
+        assertEquals(0, computeRemainingThrottleMinutes(1000L, 1000L))
+        assertEquals(1, computeRemainingThrottleMinutes(1000L, 1500L))
+        assertEquals(15, computeRemainingThrottleMinutes(0L, 15 * 60_000L))
+
+        val throttledMsg = formatAppCheckFailureMessage(
+            mode = "recaptcha",
+            detail = "Firebase App Check token is invalid.",
+            refreshOutcome = "Token refresh failed: FirebaseException: Too many attempts.",
+        )
+        assertTrue(throttledMsg.contains("temporarily rate-limited"))
+        assertTrue(throttledMsg.contains("15 minutes"))
+        assertFalse(throttledMsg.contains(".."))
+
+        val normalMsg = formatAppCheckFailureMessage(
+            mode = "recaptcha",
+            detail = "Firebase App Check token is invalid.",
+            refreshOutcome = "A fresh token was issued, so the Firebase backend rejected it.",
+        )
+        assertEquals(
+            "App Check rejected the AI request (mode: recaptcha): Firebase App Check token is invalid. A fresh token was issued, so the Firebase backend rejected it.",
+            normalMsg,
+        )
+    }
 }

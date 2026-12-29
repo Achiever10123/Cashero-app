@@ -1808,14 +1808,15 @@ class CasheroViewModel(
                     else -> ""
                 }
                 _aiError.value = when {
-                    detail.contains("app check", ignoreCase = true) -> {
+                    detail.contains("app check", ignoreCase = true) ||
+                        org.cashero.ai.data.isAppCheckThrottleMessage(detail) -> {
                         val extra = tokenRefreshOutcome
                             ?: org.cashero.ai.data.lastAppCheckTokenError?.let { "Token refresh failed: $it" }
-                        if (!extra.isNullOrBlank()) {
-                            "App Check rejected the AI request (mode: $activeAppCheckModeLabel): $detail. $extra"
-                        } else {
-                            "App Check rejected the AI request (mode: $activeAppCheckModeLabel): $detail"
-                        }
+                        org.cashero.ai.data.formatAppCheckFailureMessage(
+                            mode = activeAppCheckModeLabel,
+                            detail = detail,
+                            refreshOutcome = extra,
+                        )
                     }
                     rawMsg.contains("something unexpected", ignoreCase = true) && causeMsg.isNotBlank() ->
                         "Ask AI hit a snag: $causeMsg. Please tap Retry."
