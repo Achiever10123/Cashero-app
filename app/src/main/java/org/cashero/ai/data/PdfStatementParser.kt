@@ -23,14 +23,16 @@ import kotlin.math.min
 
 object PdfStatementParser {
 
-    // PDFs within these thresholds go straight to Gemini AI as inline PDF bytes.
-    // Larger PDFs are split into rendered page batches and converted to JSON via AI.
-    private const val DIRECT_PDF_MAX_BYTES = 10L * 1024L * 1024L
-    private const val DIRECT_PDF_MAX_PAGES = 10
+    // Only send tiny 1-2 page PDFs directly; larger/denser statements are processed in small page batches
+    // and automatically split further if any page triggers MAX_TOKENS.
+    private const val DIRECT_PDF_MAX_BYTES = 5L * 1024L * 1024L
+    private const val DIRECT_PDF_MAX_PAGES = 2
     private const val HARD_MAX_PAGES = 40
     private const val HARD_MAX_BYTES = 45L * 1024L * 1024L
-    private const val PAGES_PER_BATCH = 3
+    private const val PAGES_PER_BATCH = 2
     private const val RENDER_MAX_WIDTH_PX = 1280
+    private const val MAX_VERTICAL_SPLIT_DEPTH = 2
+    private const val VERTICAL_SLICE_OVERLAP_FRACTION = 0.08f
 
     suspend fun parsePdfUri(
         context: Context,
@@ -73,16 +75,25 @@ object PdfStatementParser {
             val warnings = mutableListOf<String>()
             var resolvedCurrency = defaultCurrency
 
+            var handledDirectly = false
             if (useDirectPdf) {
                 onProgress("Converting PDF statement to structured JSON with AI...")
-                val pdfBytes = tempFile.readBytes()
-                val result = callWithAppCheckRetry {
-                    geminiAi.parseBankStatementPdf(pdfBytes, defaultCurrency)
+                try {
+                    val pdfBytes = tempFile.readBytes()
+                    val result = callWithAppCheckRetry {
+                        geminiAi.parseBankStatementPdf(pdfBytes, defaultCurrency)
+                    }
+                    if (result.currency.isNotBlank()) resolvedCurrency = result.currency
+                    mergedDebits += result.debits
+                    mergedCredits += result.credits
+                    handledDirectly = true
+                } catch (e: Exception) {
+                    if (!isMaxTokensError(e)) throw e
+                    onProgress("Statement is dense — splitting pages to extract every row...")
                 }
-                if (result.currency.isNotBlank()) resolvedCurrency = result.currency
-                mergedDebits += result.debits
-                mergedCredits += result.credits
-            } else {
+            }
+
+            if (!handledDirectly) {
                 val pagesToProcess = min(pageCount, HARD_MAX_PAGES)
                 if (pageCount > HARD_MAX_PAGES) {
                     warnings += "Processed the first $HARD_MAX_PAGES of $pageCount pages. Import a shorter range for the rest."
@@ -91,18 +102,29 @@ object PdfStatementParser {
                 for (batchIdx in 0 until totalBatches) {
                     val startPage = batchIdx * PAGES_PER_BATCH
                     val endPageExclusive = min(startPage + PAGES_PER_BATCH, pagesToProcess)
-                    val batchLabel = "pages ${startPage + 1}-${endPageExclusive} of $pagesToProcess"
-                    onProgress("PDF is large — AI converting $batchLabel to JSON (${batchIdx + 1}/$totalBatches)...")
+                    val batchLabel = if (endPageExclusive - startPage == 1) {
+                        "page ${startPage + 1} of $pagesToProcess"
+                    } else {
+                        "pages ${startPage + 1}-${endPageExclusive} of $pagesToProcess"
+                    }
+                    onProgress("AI converting $batchLabel to JSON (${batchIdx + 1}/$totalBatches)...")
 
                     val bitmaps = renderPageRange(tempFile, startPage, endPageExclusive)
                     try {
                         if (bitmaps.isNotEmpty()) {
-                            val batchResult = callWithAppCheckRetry {
-                                geminiAi.parseBankStatementPages(bitmaps, defaultCurrency, batchLabel)
+                            val batchResults = parseBitmapsWithAutoSplit(
+                                bitmaps = bitmaps,
+                                batchLabel = batchLabel,
+                                defaultCurrency = resolvedCurrency,
+                                geminiAi = geminiAi,
+                                onProgress = onProgress,
+                                splitDepth = 0,
+                            )
+                            batchResults.forEach { res ->
+                                if (res.currency.isNotBlank()) resolvedCurrency = res.currency
+                                mergedDebits += res.debits
+                                mergedCredits += res.credits
                             }
-                            if (batchResult.currency.isNotBlank()) resolvedCurrency = batchResult.currency
-                            mergedDebits += batchResult.debits
-                            mergedCredits += batchResult.credits
                         }
                     } finally {
                         bitmaps.forEach { if (!it.isRecycled) it.recycle() }
@@ -119,6 +141,92 @@ object PdfStatementParser {
         } finally {
             runCatching { tempFile.delete() }
         }
+    }
+
+    private suspend fun parseBitmapsWithAutoSplit(
+        bitmaps: List<Bitmap>,
+        batchLabel: String,
+        defaultCurrency: String,
+        geminiAi: GeminiAiService,
+        onProgress: (String) -> Unit,
+        splitDepth: Int,
+    ): List<PdfStatementResult> {
+        return try {
+            val result = callWithAppCheckRetry {
+                geminiAi.parseBankStatementPages(bitmaps, defaultCurrency, batchLabel)
+            }
+            listOf(result)
+        } catch (e: Exception) {
+            if (!isMaxTokensError(e)) throw e
+
+            if (bitmaps.size > 1) {
+                val mid = bitmaps.size / 2
+                onProgress("Dense batch ($batchLabel) — splitting pages to fit cleanly...")
+                val first = parseBitmapsWithAutoSplit(
+                    bitmaps = bitmaps.subList(0, mid),
+                    batchLabel = "$batchLabel (part 1)",
+                    defaultCurrency = defaultCurrency,
+                    geminiAi = geminiAi,
+                    onProgress = onProgress,
+                    splitDepth = splitDepth,
+                )
+                val second = parseBitmapsWithAutoSplit(
+                    bitmaps = bitmaps.subList(mid, bitmaps.size),
+                    batchLabel = "$batchLabel (part 2)",
+                    defaultCurrency = defaultCurrency,
+                    geminiAi = geminiAi,
+                    onProgress = onProgress,
+                    splitDepth = splitDepth,
+                )
+                return first + second
+            }
+
+            val single = bitmaps.first()
+            if (splitDepth >= MAX_VERTICAL_SPLIT_DEPTH || single.height < 120) {
+                throw IllegalStateException(
+                    "A section of $batchLabel has too many rows to extract at once. Export a shorter date range and retry.",
+                    e,
+                )
+            }
+
+            onProgress("Dense page ($batchLabel) — splitting into halves to extract every row...")
+            val (topHalf, bottomHalf) = sliceBitmapVertically(single)
+            try {
+                val topResults = parseBitmapsWithAutoSplit(
+                    bitmaps = listOf(topHalf),
+                    batchLabel = "$batchLabel (top)",
+                    defaultCurrency = defaultCurrency,
+                    geminiAi = geminiAi,
+                    onProgress = onProgress,
+                    splitDepth = splitDepth + 1,
+                )
+                val bottomResults = parseBitmapsWithAutoSplit(
+                    bitmaps = listOf(bottomHalf),
+                    batchLabel = "$batchLabel (bottom)",
+                    defaultCurrency = defaultCurrency,
+                    geminiAi = geminiAi,
+                    onProgress = onProgress,
+                    splitDepth = splitDepth + 1,
+                )
+                topResults + bottomResults
+            } finally {
+                if (!topHalf.isRecycled) topHalf.recycle()
+                if (!bottomHalf.isRecycled) bottomHalf.recycle()
+            }
+        }
+    }
+
+    private fun sliceBitmapVertically(src: Bitmap): Pair<Bitmap, Bitmap> {
+        val h = src.height
+        val w = src.width
+        val overlap = (h * VERTICAL_SLICE_OVERLAP_FRACTION).toInt().coerceAtLeast(16)
+        val mid = h / 2
+        val topHeight = (mid + overlap).coerceAtMost(h)
+        val bottomStart = (mid - overlap).coerceAtLeast(0)
+        val bottomHeight = (h - bottomStart).coerceAtLeast(1)
+        val top = Bitmap.createBitmap(src, 0, 0, w, topHeight)
+        val bottom = Bitmap.createBitmap(src, 0, bottomStart, w, bottomHeight)
+        return top to bottom
     }
 
     private suspend fun <T> callWithAppCheckRetry(block: suspend () -> T): T {

@@ -45,4 +45,12 @@ class GeminiAiServiceTest {
         assertTrue(service.isComplexPrompt("Compare snowball vs avalanche debt payoff strategy"))
         assertTrue(service.isComplexPrompt("Estimate my quarterly tax reserve"))
     }
+
+    @Test
+    fun detectsMaxTokensErrorsInExceptionChain() {
+        assertTrue(isMaxTokensError(IllegalStateException("MAX_TOKENS: truncated JSON response.")))
+        assertTrue(isMaxTokensError(RuntimeException("outer", IllegalStateException("Stopped due to max tokens"))))
+        assertFalse(isMaxTokensError(IllegalStateException("Network unavailable")))
+        assertFalse(isMaxTokensError(null))
+    }
 }

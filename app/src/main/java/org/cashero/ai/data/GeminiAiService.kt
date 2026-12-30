@@ -7,6 +7,7 @@ import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -111,6 +112,52 @@ data class PdfStatementResult(
     val debits: List<PdfStatementDebitItem> = emptyList(),
     val credits: List<PdfStatementCreditItem> = emptyList(),
 )
+
+@Serializable
+private data class CompactDebitItem(
+    val dt: String = "",
+    val am: Long = 0L,
+    val ds: String = "",
+    val ct: String = "Other",
+)
+
+@Serializable
+private data class CompactCreditItem(
+    val dt: String = "",
+    val am: Long = 0L,
+    val ds: String = "",
+    val sn: String = "",
+    val cl: String = "freelance_income",
+)
+
+@Serializable
+private data class CompactStatementResult(
+    val cur: String = "",
+    val d: List<CompactDebitItem> = emptyList(),
+    val c: List<CompactCreditItem> = emptyList(),
+)
+
+internal fun isMaxTokensError(error: Throwable?): Boolean {
+    var current = error
+    var depth = 0
+    while (current != null && depth < 5) {
+        if (current is ResponseStoppedException) {
+            val msg = current.message.orEmpty()
+            if (msg.contains("MAX_TOKENS", ignoreCase = true) || msg.isBlank()) {
+                return true
+            }
+        }
+        val msg = current.message.orEmpty()
+        if (msg.contains("MAX_TOKENS", ignoreCase = true) ||
+            msg.contains("max tokens", ignoreCase = true)
+        ) {
+            return true
+        }
+        current = current.cause
+        depth++
+    }
+    return false
+}
 
 class GeminiAiService {
 
@@ -293,84 +340,85 @@ class GeminiAiService {
         )
     }
 
+    // Compact keys cut per-row output tokens by ~60% so dense bank statement pages fit cleanly.
     private val statementSchema = Schema.obj(
         properties = mapOf(
-            "currency" to Schema.string("3-letter ISO currency code detected from the statement (e.g. NGN, USD, EUR, GBP)."),
-            "debits" to Schema.array(
+            "cur" to Schema.string("3-letter ISO currency code (e.g. NGN, USD, EUR, GBP)."),
+            "d" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "date" to Schema.string("Transaction date in YYYY-MM-DD format."),
-                        "amountMinor" to Schema.integer("Positive amount in minor units (x100 for USD/NGN/EUR/GBP/INR, x1 for JPY)."),
-                        "description" to Schema.string("Short merchant/narration text."),
-                        "category" to Schema.string("Best match: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other."),
-                        "wallet" to Schema.string("Bank or Card."),
+                        "dt" to Schema.string("YYYY-MM-DD"),
+                        "am" to Schema.integer("Positive minor units (x100 for 2-decimal, x1 for JPY)."),
+                        "ds" to Schema.string("Short merchant/label, max 60 chars, drop long ref codes."),
+                        "ct" to Schema.string("Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, or Other."),
                     ),
-                    optionalProperties = listOf("category", "wallet"),
+                    optionalProperties = listOf("ct"),
                 ),
-                description = "All outgoing debit/withdrawal/expense transactions.",
+                description = "Outgoing debits/withdrawals.",
             ),
-            "credits" to Schema.array(
+            "c" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "date" to Schema.string("Transaction date in YYYY-MM-DD format."),
-                        "amountMinor" to Schema.integer("Positive incoming amount in minor units (x100 for 2-decimal currencies, x1 for JPY)."),
-                        "description" to Schema.string("Original narration/description of the incoming credit."),
-                        "sourceName" to Schema.string("Clean short name of who sent the money or the income stream (e.g. Upwork, Acme Ltd, Employer Payroll)."),
-                        "classification" to Schema.enumeration(
+                        "dt" to Schema.string("YYYY-MM-DD"),
+                        "am" to Schema.integer("Positive minor units (x100 for 2-decimal, x1 for JPY)."),
+                        "ds" to Schema.string("Short credit description, max 60 chars."),
+                        "sn" to Schema.string("Short sender/client/employer name."),
+                        "cl" to Schema.enumeration(
                             values = listOf("salary", "freelance_income", "refund", "personal_transfer", "friend_repayment", "ignore"),
-                            description = "Best guess for what this incoming credit is.",
                         ),
-                        "wallet" to Schema.string("Bank or Card."),
                     ),
-                    optionalProperties = listOf("sourceName", "classification", "wallet"),
+                    optionalProperties = listOf("sn", "cl"),
                 ),
-                description = "ALL incoming credit/deposit transactions so freelancers can name each stream and add them to monthly payouts.",
+                description = "All incoming credits/deposits.",
             ),
         ),
-        optionalProperties = listOf("currency"),
+        optionalProperties = listOf("cur"),
     )
 
+    // Use flash-lite with MINIMAL thinking first for table extraction so almost all of the
+    // 16384-token output budget goes to transaction JSON rather than internal reasoning tokens.
     private val statementPrimaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = COMPLEX_MODEL,
+            modelName = FAST_CHAT_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = statementSchema
-                maxOutputTokens = 8192
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+                maxOutputTokens = 16384
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             },
         )
     }
 
     private val statementFallbackModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = FAST_CHAT_MODEL,
+            modelName = COMPLEX_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = statementSchema
-                maxOutputTokens = 8192
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                maxOutputTokens = 16384
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
             },
         )
     }
 
     private fun statementConversionPrompt(defaultCurrency: String, contextNote: String): String =
         """
-        Convert this bank statement into clean structured JSON following the schema.
+        Convert this bank statement into compact JSON matching the schema.
         Rules:
-        - Extract EVERY outgoing debit/withdrawal into `debits` and EVERY incoming credit/deposit into `credits`.
-        - Do NOT include opening/closing balance summary lines, headers, or footers as transactions.
-        - Convert dates strictly to YYYY-MM-DD.
-        - Return positive `amountMinor` integers in exact minor units (multiply by 100 for 2-decimal currencies like NGN, USD, EUR, GBP, CAD, AUD, INR; multiply by 1 for JPY).
-        - For each credit, set a clean human-readable `sourceName` (sender, client, platform, or employer name without noisy bank prefixes like NIP/TRF/ACH).
-        - Default currency if not shown: $defaultCurrency.
+        - Put EVERY outgoing debit into `d` and EVERY incoming credit into `c`.
+        - Skip opening/closing balances, totals, headers, and footers.
+        - Format `dt` strictly as YYYY-MM-DD.
+        - Format `am` as positive integer minor units (x100 for NGN/USD/EUR/GBP/CAD/AUD/INR; x1 for JPY).
+        - Keep `ds` short (under 60 chars, strip long NIP/TRF/POS reference numbers).
+        - For credits, set `sn` to the clean sender/client/employer name.
+        - Default currency: $defaultCurrency.
         $contextNote
         """.trimIndent()
 
     suspend fun parseBankStatementPdf(pdfBytes: ByteArray, defaultCurrency: String): PdfStatementResult {
         val input = content {
             inlineData(pdfBytes, "application/pdf")
-            text(statementConversionPrompt(defaultCurrency, "Parse every transaction row accurately across the statement."))
+            text(statementConversionPrompt(defaultCurrency, "Extract every transaction row accurately."))
         }
         return runStatementExtraction(input, defaultCurrency)
     }
@@ -387,7 +435,7 @@ class GeminiAiService {
             text(
                 statementConversionPrompt(
                     defaultCurrency,
-                    "These are rendered pages ($batchLabel) of a large bank statement PDF. Extract every transaction visible on these pages only.",
+                    "Extract every transaction visible in this section ($batchLabel) only.",
                 )
             )
         }
@@ -402,21 +450,51 @@ class GeminiAiService {
             streamModel(statementPrimaryModel, input, 35_000L, null)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Statement primary model timed out; failing over to $FAST_CHAT_MODEL", e)
+            Log.w(TAG, "Statement primary model timed out; failing over to $COMPLEX_MODEL", e)
             streamModel(statementFallbackModel, input, 40_000L, null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Never retry MAX_TOKENS on the fallback model; let PdfStatementParser split the batch/page.
+            if (isMaxTokensError(e)) throw e
             if (!shouldFailover(e)) throw e
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Statement primary model failed; failing over to $FAST_CHAT_MODEL", e)
+            Log.w(TAG, "Statement primary model failed; failing over to $COMPLEX_MODEL", e)
             streamModel(statementFallbackModel, input, 40_000L, null)
         }
         if (raw.isBlank()) {
             throw IllegalStateException("AI could not read transactions from this PDF.")
         }
-        val parsed = json.decodeFromString<PdfStatementResult>(raw)
-        return parsed.copy(currency = parsed.currency.ifBlank { defaultCurrency }.uppercase())
+        val parsed = try {
+            json.decodeFromString<CompactStatementResult>(raw)
+        } catch (e: SerializationException) {
+            if (!raw.trimEnd().endsWith("}")) {
+                throw IllegalStateException("MAX_TOKENS: truncated JSON response.", e)
+            }
+            throw e
+        }
+        return PdfStatementResult(
+            currency = parsed.cur.ifBlank { defaultCurrency }.uppercase(),
+            debits = parsed.d.map { item ->
+                PdfStatementDebitItem(
+                    date = item.dt,
+                    amountMinor = item.am,
+                    description = item.ds,
+                    category = item.ct,
+                    wallet = "Bank",
+                )
+            },
+            credits = parsed.c.map { item ->
+                PdfStatementCreditItem(
+                    date = item.dt,
+                    amountMinor = item.am,
+                    description = item.ds,
+                    sourceName = item.sn,
+                    classification = item.cl,
+                    wallet = "Bank",
+                )
+            },
+        )
     }
 
     private fun scaleDownBitmap(src: Bitmap, maxDim: Int): Bitmap {
