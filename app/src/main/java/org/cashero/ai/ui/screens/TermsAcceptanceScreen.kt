@@ -21,8 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +45,7 @@ import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 
 enum class LegalDocType {
@@ -302,14 +301,10 @@ private fun ConsentCheckRow(
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(
+        StretchyCheckmark(
             checked = checked,
             onCheckedChange = null,
-            colors = CheckboxDefaults.colors(
-                checkedColor = c.accent,
-                uncheckedColor = c.textSecondary,
-                checkmarkColor = if (c.isDark) c.bg else c.card,
-            ),
+            description = label,
         )
         Spacer(Modifier.width(10.dp))
         Text(

@@ -30,7 +30,7 @@ data class WorkspaceRecordEntity(
 
 @Dao
 interface WorkspaceDao {
-    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND isDemo = :isDemo ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND isDemo = :isDemo AND collection != '${RecordCollections.PENDING_SYNC_OPS}' ORDER BY updatedAt DESC")
     fun observeRecords(userId: String, isDemo: Boolean): Flow<List<WorkspaceRecordEntity>>
 
     @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND isDemo = :isDemo")

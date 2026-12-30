@@ -406,7 +406,7 @@ data class UserSettings(
     val onboardingComplete: Boolean = false,
     val demoMode: Boolean = false,
     val pinEnabled: Boolean = false,
-    val biometricEnabled: Boolean = true,
+    val biometricEnabled: Boolean = false,
     val autoLockTimeoutSeconds: Int = 60, // 0 = immediate, -1 = never
     val hideBalances: Boolean = false,
     val pinHash: String = "",

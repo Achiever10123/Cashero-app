@@ -103,7 +103,7 @@ private enum class AuthStep {
 @Composable
 fun AuthScreen(
     onContinueAsGuest: () -> Unit = {},
-    allowSilentSignIn: Boolean = true,
+    allowSilentSignIn: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

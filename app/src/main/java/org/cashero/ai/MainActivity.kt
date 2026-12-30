@@ -21,8 +21,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.cashero.ai.data.AuthService
 import org.cashero.ai.data.CloudSyncRepository
 import org.cashero.ai.data.GUEST_USER_ID
@@ -104,7 +106,7 @@ class MainActivity : FragmentActivity() {
                     if ((user == null && !guestMode) || (user == null && showSignInOverlay)) {
                         activeViewModel = null
                         AuthScreen(
-                            allowSilentSignIn = !showSignInOverlay,
+                            allowSilentSignIn = false,
                             onContinueAsGuest = {
                                 showSignInOverlay = false
                                 lifecycleScope.launch {
@@ -135,9 +137,10 @@ class MainActivity : FragmentActivity() {
                         activeViewModel = null
                         PinSetupScreen(
                             onPinCreated = { hash, salt, enableBio ->
-                                app.preferences.savePin(hash, salt)
-                                app.preferences.updateBiometricEnabled(enableBio)
                                 unlockedForNewPinSession = true
+                                withContext(NonCancellable) {
+                                    app.preferences.savePin(hash, salt, biometricEnabled = enableBio)
+                                }
                             },
                         )
                     } else {

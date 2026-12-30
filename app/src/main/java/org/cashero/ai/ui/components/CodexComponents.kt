@@ -1075,58 +1075,6 @@ fun CodexTag(
 }
 
 @Composable
-fun CodexIconBadge(
-    icon: ImageVector,
-    tint: Color = CasheroTheme.colors.accent,
-    size: Dp = 40.dp,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (CasheroTheme.colors.isHighContrast) CasheroTheme.colors.cardHigh
-                else if (tint == CasheroTheme.colors.accent) CasheroTheme.colors.cardHigh
-                else tint.copy(alpha = 0.14f),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(size * 0.50f),
-        )
-    }
-}
-
-@Composable
-fun CodexActionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String? = null,
-    trailingText: String? = null,
-    iconTint: Color = CasheroTheme.colors.accent,
-    badgeTone: CodexBadgeTone = CodexBadgeTone.MINT,
-    showDividerBelow: Boolean = false,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    CodexLineRow(
-        icon = icon,
-        title = title,
-        subtitle = subtitle,
-        trailingText = trailingText,
-        badgeTone = if (iconTint == CasheroTheme.colors.red) CodexBadgeTone.RED else badgeTone,
-        showChevron = true,
-        showDividerBelow = showDividerBelow,
-        onClick = onClick,
-        modifier = modifier,
-    )
-}
-
-@Composable
 fun IncomeLedgerRow(
     entry: LedgerEntry.IncomeItem,
     currency: String,

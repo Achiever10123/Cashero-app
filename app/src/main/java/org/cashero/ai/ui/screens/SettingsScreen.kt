@@ -35,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,6 +59,7 @@ import org.cashero.ai.ui.components.CodexPillChip
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 
 private enum class SettingsSection(val title: String) {
@@ -161,7 +161,11 @@ fun SettingsScreen(
                         subtitle = "Mask amounts on screens and widget",
                         badgeTone = CodexBadgeTone.MINT,
                         trailingContent = {
-                            Switch(checked = s.hideBalances, onCheckedChange = onSetHideBalances)
+                            StretchyCheckmark(
+                                checked = s.hideBalances,
+                                onCheckedChange = onSetHideBalances,
+                                description = "Hide balances",
+                            )
                         },
                     )
                 }
@@ -370,9 +374,10 @@ fun SettingsScreen(
                                     subtitle = "Tactile pulse on taps and confirmations",
                                     badgeTone = CodexBadgeTone.LAVENDER,
                                     trailingContent = {
-                                        Switch(
+                                        StretchyCheckmark(
                                             checked = s.hapticFeedbackEnabled,
                                             onCheckedChange = onSetHapticFeedback,
+                                            description = "Haptic feedback",
                                             modifier = Modifier.testTag("switch_haptic_feedback"),
                                         )
                                     },
@@ -462,9 +467,10 @@ fun SettingsScreen(
                                     badgeTone = CodexBadgeTone.MINT,
                                     showDividerBelow = true,
                                     trailingContent = {
-                                        Switch(
+                                        StretchyCheckmark(
                                             checked = s.autoUpdateEnabled,
                                             onCheckedChange = onSetAutoUpdateEnabled,
+                                            description = "Auto-check for updates",
                                             modifier = Modifier.testTag("switch_auto_update"),
                                         )
                                     },

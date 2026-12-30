@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +63,7 @@ import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
 import org.cashero.ai.ui.components.CodexTag
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
@@ -439,9 +439,10 @@ private fun StatementExpenseRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Checkbox(
+            StretchyCheckmark(
                 checked = draft.included,
                 onCheckedChange = { onToggleIncluded() },
+                description = "Include ${draft.expense.note.ifBlank { draft.expense.category }}",
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(

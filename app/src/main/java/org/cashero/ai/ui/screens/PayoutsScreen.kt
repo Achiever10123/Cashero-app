@@ -179,7 +179,7 @@ fun PayoutsScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Add multiple income streams in the same month — they automatically add up to that month's total payout.",
+                    text = "Add multiple income streams in the same month; they automatically add up to that month's total payout.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.textSecondary,
                 )

@@ -82,7 +82,7 @@ import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun PinLockScreen(
-    biometricEnabled: Boolean = true,
+    biometricEnabled: Boolean = false,
     userEmail: String = "",
     isGuest: Boolean = false,
     isEmailPasswordUser: Boolean = false,

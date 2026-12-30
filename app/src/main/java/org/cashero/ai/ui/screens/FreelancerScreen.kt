@@ -36,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,6 +71,7 @@ import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
 import org.cashero.ai.ui.components.CodexTag
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 import java.time.LocalDate
@@ -825,7 +825,11 @@ private fun ReservesTab(
                 CodexLineRow(
                     title = "Include unpaid invoices",
                     trailingContent = {
-                        Switch(checked = includeExpected, onCheckedChange = { includeExpected = it })
+                        StretchyCheckmark(
+                            checked = includeExpected,
+                            onCheckedChange = { includeExpected = it },
+                            description = "Include unpaid invoices",
+                        )
                     },
                 )
                 Spacer(Modifier.height(8.dp))

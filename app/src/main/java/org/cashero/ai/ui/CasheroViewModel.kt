@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -140,7 +143,7 @@ data class CasheroUiState(
     val lastFailedPrompt: String? = null,
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class CasheroViewModel(
     baseRepository: CasheroRepository,
     private val preferences: PreferencesRepository,
@@ -217,7 +220,6 @@ class CasheroViewModel(
 
     private var lastAlertedPeriodKey: String = ""
     private var lastWidgetSignature: String = ""
-    private var lastSideEffectWorkspaceHash: Int = 0
     private var syncJob: Job? = null
     private var adminJob: Job? = null
     private var updateDownloadJob: Job? = null
@@ -266,7 +268,7 @@ class CasheroViewModel(
             }
         }
         viewModelScope.launch {
-            preferences.settings.collect { s ->
+            preferences.settings.distinctUntilChanged().collect { s ->
                 feedbackEngine.hapticEnabled = s.hapticFeedbackEnabled
                 if (!autoUpdateChecked) {
                     autoUpdateChecked = true
@@ -275,6 +277,38 @@ class CasheroViewModel(
                     }
                 }
             }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            combine(
+                workspaceFlow,
+                preferences.settings.distinctUntilChanged(),
+                _activeMonthKey,
+            ) { workspace, settings, activeMonth ->
+                Triple(workspace, settings, activeMonth)
+            }
+                .distinctUntilChanged()
+                .debounce(400L)
+                .collect { (workspace, settings, activeMonth) ->
+                    if (!settings.onboardingComplete) return@collect
+                    checkPeriodicDueAlerts(workspace, settings)
+                    if (!settings.demoMode) {
+                        val monthSpent = FinanceEngine.monthExpenses(workspace, activeMonth).sumOf { it.amountMinor }
+                        val widgetSig = "$activeMonth|$monthSpent|${settings.monthlyBudgetMinor}|${settings.currency}|${settings.hideBalances}"
+                        if (widgetSig != lastWidgetSignature) {
+                            lastWidgetSignature = widgetSig
+                            withContext(Dispatchers.IO) {
+                                CasheroSummaryWidget.updateSummary(
+                                    context = appContext,
+                                    spentMinor = monthSpent,
+                                    monthlyBudgetMinor = settings.monthlyBudgetMinor,
+                                    currency = settings.currency,
+                                    monthKey = activeMonth,
+                                    hideBalances = settings.hideBalances,
+                                )
+                            }
+                        }
+                    }
+                }
         }
         refreshDailyQuote()
         if (!isGuest) {
@@ -341,7 +375,7 @@ class CasheroViewModel(
                             _syncStatus.value = "Review guest merge"
                             return@collect
                         } else if (guestWorkspace.hasAnyUserData()) {
-                            // Only messages/notifications in guest mode — carry over seamlessly
+                            // Only messages/notifications in guest mode: carry over seamlessly
                             val baseWorkspace = if (snapshot.isEmpty) {
                                 repository.observeWorkspace(isDemo = false).first()
                             } else {
@@ -723,6 +757,7 @@ class CasheroViewModel(
 
     private val workspaceFlow = preferences.settings
         .map { it.demoMode }
+        .distinctUntilChanged()
         .flatMapLatest { isDemo -> repository.observeWorkspace(isDemo) }
 
     private val aiAndSyncFlow = combine(
@@ -791,31 +826,6 @@ class CasheroViewModel(
         if (!_pinGateInitialized.value) {
             _pinGateInitialized.value = true
             _isUnlocked.value = !settings.pinEnabled
-        }
-
-        if (settings.onboardingComplete) {
-            val sideEffectKey = 31 * (31 * workspace.hashCode() + settings.hashCode()) + activeMonth.hashCode()
-            if (sideEffectKey != lastSideEffectWorkspaceHash) {
-                lastSideEffectWorkspaceHash = sideEffectKey
-                checkPeriodicDueAlerts(workspace, settings)
-                if (!settings.demoMode) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        val monthSpent = FinanceEngine.monthExpenses(workspace, activeMonth).sumOf { it.amountMinor }
-                        val widgetSig = "$activeMonth|$monthSpent|${settings.monthlyBudgetMinor}|${settings.currency}|${settings.hideBalances}"
-                        if (widgetSig != lastWidgetSignature) {
-                            lastWidgetSignature = widgetSig
-                            CasheroSummaryWidget.updateSummary(
-                                context = appContext,
-                                spentMinor = monthSpent,
-                                monthlyBudgetMinor = settings.monthlyBudgetMinor,
-                                currency = settings.currency,
-                                monthKey = activeMonth,
-                                hideBalances = settings.hideBalances,
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         CasheroUiState(
@@ -2496,7 +2506,7 @@ class CasheroViewModel(
         if (keepPartial && partial != null && (partial.expenses.isNotEmpty() || partial.credits.isNotEmpty())) {
             val count = partial.expenses.size + partial.credits.size
             stageImportResult(partial, sourceLabel = "PDF (Partial)")
-            emitMessage("Stopped early — reviewing $count transaction${if (count == 1) "" else "s"} extracted so far.")
+            emitMessage("Stopped early: reviewing $count transaction${if (count == 1) "" else "s"} extracted so far.")
         } else {
             emitMessage("PDF import cancelled.")
         }

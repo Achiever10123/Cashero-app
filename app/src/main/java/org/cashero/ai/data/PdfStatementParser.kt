@@ -109,7 +109,7 @@ object PdfStatementParser {
                     throw ce
                 } catch (e: Exception) {
                     if (!isMaxTokensError(e)) throw e
-                    report("Statement is dense — splitting pages to extract every row...", 0, pagesToProcess, 0)
+                    report("Statement is dense: splitting pages to extract every row...", 0, pagesToProcess, 0)
                 }
             }
 
@@ -220,7 +220,7 @@ object PdfStatementParser {
 
             if (bitmaps.size > 1) {
                 val mid = bitmaps.size / 2
-                onProgress("Dense batch ($batchLabel) — splitting pages to fit cleanly...")
+                onProgress("Dense batch ($batchLabel): splitting pages to fit cleanly...")
                 val first = parseBitmapsWithAutoSplit(
                     bitmaps = bitmaps.subList(0, mid),
                     batchLabel = "$batchLabel (part 1)",
@@ -248,7 +248,7 @@ object PdfStatementParser {
                 )
             }
 
-            onProgress("Dense page ($batchLabel) — splitting into halves to extract every row...")
+            onProgress("Dense page ($batchLabel): splitting into halves to extract every row...")
             val (topHalf, bottomHalf) = sliceBitmapVertically(single)
             try {
                 val topResults = parseBitmapsWithAutoSplit(

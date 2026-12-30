@@ -1,6 +1,9 @@
 package org.cashero.ai.data
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -57,6 +60,8 @@ class CasheroRepository(
                 notifications = decodeList<AppNotification>(grouped[RecordCollections.NOTIFICATIONS]).sortedByDescending { it.timestamp },
             )
         }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
 
     private inline fun <reified T> decodeList(records: List<WorkspaceRecordEntity>?): List<T> =
         records.orEmpty().mapNotNull { entity ->

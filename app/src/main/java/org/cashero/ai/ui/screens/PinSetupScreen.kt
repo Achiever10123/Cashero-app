@@ -31,7 +31,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +58,7 @@ import org.cashero.ai.ui.components.BiometricHelper
 import org.cashero.ai.ui.components.CasheroLogoBadge
 import org.cashero.ai.ui.components.CodexHintBox
 import org.cashero.ai.ui.components.LocalFeedback
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 
 /**
@@ -79,7 +79,7 @@ fun PinSetupScreen(
     var firstPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var confirming by remember { mutableStateOf(false) }
-    var enableBiometrics by remember { mutableStateOf(biometricCapability == BiometricCapability.READY) }
+    var enableBiometrics by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     val digits = remember { listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0") }
@@ -279,10 +279,11 @@ fun PinSetupScreen(
                             color = c.textSecondary,
                         )
                     }
-                    Switch(
+                    StretchyCheckmark(
                         checked = enableBiometrics && biometricCapability == BiometricCapability.READY,
                         enabled = biometricCapability == BiometricCapability.READY && !isSaving,
                         onCheckedChange = { enableBiometrics = it },
+                        description = "Enable fingerprint and face unlock",
                         modifier = Modifier.testTag("pin_setup_biometric_switch"),
                     )
                 }

@@ -107,7 +107,7 @@ class PreferencesRepository(private val context: Context) {
             onboardingComplete = prefs[Keys.ONBOARDING_COMPLETE] ?: false,
             demoMode = prefs[Keys.DEMO_MODE] ?: false,
             pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
-            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: true,
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             autoLockTimeoutSeconds = prefs[Keys.AUTO_LOCK_TIMEOUT] ?: 60,
             hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
             pinHash = prefs[Keys.PIN_HASH] ?: "",
@@ -191,11 +191,14 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun savePin(hash: String, salt: String) {
+    suspend fun savePin(hash: String, salt: String, biometricEnabled: Boolean? = null) {
         context.casheroDataStore.edit {
             it[Keys.PIN_ENABLED] = true
             it[Keys.PIN_HASH] = hash
             it[Keys.PIN_SALT] = salt
+            if (biometricEnabled != null) {
+                it[Keys.BIOMETRIC_ENABLED] = biometricEnabled
+            }
             it.remove(Keys.RECOVERY_PHRASE_HASH)
         }
     }

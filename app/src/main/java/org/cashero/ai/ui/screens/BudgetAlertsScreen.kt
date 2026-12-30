@@ -26,7 +26,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +59,7 @@ import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexProgressBar
 import org.cashero.ai.ui.components.CodexSegmentedControl
 import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 import kotlin.math.roundToInt
 
@@ -271,7 +271,7 @@ fun BudgetAlertsScreen(
                         subtitle = if (s.notificationsEnabled) "In-app and scheduled checks active" else "Paused across all categories",
                         badgeTone = if (s.notificationsEnabled) CodexBadgeTone.MINT else CodexBadgeTone.PEACH,
                         trailingContent = {
-                            Switch(
+                            StretchyCheckmark(
                                 checked = s.notificationsEnabled,
                                 onCheckedChange = { enable ->
                                     if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPermission) {
@@ -280,6 +280,7 @@ fun BudgetAlertsScreen(
                                         onUpdateNotificationSettings(enable, null, null, null, null, null, null, null)
                                     }
                                 },
+                                description = "All smart alerts",
                                 modifier = Modifier.testTag("switch_notifications_master"),
                             )
                         },
@@ -473,7 +474,7 @@ private fun AlertSwitchLine(
         subtitle = subtitle,
         showDividerBelow = showDividerBelow,
         trailingContent = {
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+            StretchyCheckmark(checked = checked, onCheckedChange = onCheckedChange, description = title)
         },
     )
 }

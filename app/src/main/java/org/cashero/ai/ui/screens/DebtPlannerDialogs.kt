@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -35,6 +34,7 @@ import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.domain.SupportedCurrency
 import org.cashero.ai.ui.components.CodexHintBox
 import org.cashero.ai.ui.components.CodexPillChip
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -258,9 +258,10 @@ fun DebtPaymentDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Checkbox(
+                    StretchyCheckmark(
                         checked = alsoLogExpense,
                         onCheckedChange = { alsoLogExpense = it },
+                        description = "Also log as expense",
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(

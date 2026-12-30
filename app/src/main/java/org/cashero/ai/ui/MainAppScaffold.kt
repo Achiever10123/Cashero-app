@@ -421,8 +421,12 @@ fun MainAppScaffold(
         return
     }
 
-    BackHandler(enabled = activeSubDest != null) {
-        activeSubDest = null
+    BackHandler(enabled = activeSubDest != null || selectedTab != 0) {
+        if (activeSubDest != null) {
+            activeSubDest = null
+        } else {
+            selectedTab = 0
+        }
     }
 
     val topTitle = activeSubDest?.takeUnless { it == SubDestination.ADMIN_PANEL && !state.isAdmin }?.title ?: when (selectedTab) {

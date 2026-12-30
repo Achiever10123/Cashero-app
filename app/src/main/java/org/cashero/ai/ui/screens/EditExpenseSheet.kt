@@ -32,7 +32,6 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -61,6 +60,7 @@ import org.cashero.ai.ui.components.CodexHintBox
 import org.cashero.ai.ui.components.CodexLineRow
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
@@ -337,7 +337,11 @@ fun EditExpenseSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("All shares paid back", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = splitSettled, onCheckedChange = { splitSettled = it })
+                        StretchyCheckmark(
+                            checked = splitSettled,
+                            onCheckedChange = { splitSettled = it },
+                            description = "All shares paid back",
+                        )
                     }
                 }
             }

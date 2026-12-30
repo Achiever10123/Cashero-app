@@ -34,7 +34,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,6 +64,7 @@ import org.cashero.ai.ui.components.CodexLineRow
 import org.cashero.ai.ui.components.CodexPillChip
 import org.cashero.ai.ui.components.CodexPrimaryButton
 import org.cashero.ai.ui.components.CodexSoftButton
+import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.components.UserAvatarCircle
 import org.cashero.ai.ui.theme.CasheroTheme
 
@@ -308,10 +308,11 @@ fun ProfileSettingsScreen(
                             "Requires enrolled device biometrics"
                         },
                         trailingContent = {
-                            Switch(
+                            StretchyCheckmark(
                                 checked = s.biometricEnabled && biometricCapability == BiometricCapability.READY,
                                 enabled = biometricCapability == BiometricCapability.READY,
                                 onCheckedChange = onSetBiometricEnabled,
+                                description = "Fingerprint and face unlock",
                                 modifier = Modifier.testTag("switch_biometric_unlock"),
                             )
                         },
