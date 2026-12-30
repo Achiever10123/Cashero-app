@@ -1,5 +1,10 @@
 package org.cashero.ai.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,6 +44,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,16 +55,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.cashero.ai.domain.CreditClassification
 import org.cashero.ai.domain.ExpenseCategory
-import org.cashero.ai.domain.FinanceEngine
 import org.cashero.ai.domain.MoneyUtils
 import org.cashero.ai.domain.StatementCreditDraft
 import org.cashero.ai.domain.StatementExpenseDraft
+import org.cashero.ai.domain.StatementImportAnalyzer
 import org.cashero.ai.ui.PendingCsvImportState
 import org.cashero.ai.ui.components.CodexGroupedCard
 import org.cashero.ai.ui.components.CodexHintBox
@@ -67,6 +78,31 @@ import org.cashero.ai.ui.components.StretchyCheckmark
 import org.cashero.ai.ui.theme.CasheroTheme
 import org.cashero.ai.ui.theme.JetBrainsMonoFontFamily
 
+private enum class ReviewTab {
+    MONEY_OUT,
+    MONEY_IN,
+    DUPLICATES,
+}
+
+private fun friendlySourceLabel(raw: String): String {
+    val base = raw.substringBefore(" · ").substringBefore("·").trim()
+    val isPartial = raw.contains("(Partial)", ignoreCase = true)
+    val cleanBase = base.replace("(Partial)", "", ignoreCase = true).trim()
+    val human = when (cleanBase.uppercase()) {
+        "PDF" -> "PDF"
+        "XLSX" -> "Excel"
+        "CSV" -> "CSV"
+        "TSV" -> "TSV"
+        "TXT" -> "Text"
+        "JSON" -> "JSON"
+        "OFX" -> "OFX"
+        "QFX" -> "QFX"
+        "IMAGES" -> "Image"
+        else -> cleanBase.ifBlank { "Statement" }
+    }
+    return if (isPartial) "$human (Partial)" else human
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StatementImportSheet(
@@ -77,9 +113,12 @@ fun StatementImportSheet(
     monthlyBudgetMinor: Long?,
     existingStreamNames: List<String> = emptyList(),
     onToggleExpenseIncluded: (String) -> Unit,
+    onSetExpensesIncluded: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onUpdateExpenseCategory: (String, String) -> Unit,
     onUpdateCreditClassification: (String, CreditClassification) -> Unit,
     onUpdateCreditSourceName: (String, String) -> Unit = { _, _ -> },
+    onSetAllCreditsClassification: (CreditClassification) -> Unit = {},
+    onApplyCreditToMatchingSender: (String, CreditClassification, String) -> Unit = { _, _, _ -> },
     onAskIntelClassify: (String) -> Unit,
     onRetryFailedChunks: (() -> Unit)? = null,
     onConfirm: () -> Unit,
@@ -87,7 +126,6 @@ fun StatementImportSheet(
 ) {
     val c = CasheroTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var tabIndex by remember { mutableIntStateOf(0) }
 
     val readyDrafts = remember(preview.expenseDrafts) {
         preview.expenseDrafts.filter { !it.isDuplicate }
@@ -95,9 +133,26 @@ fun StatementImportSheet(
     val duplicateDrafts = remember(preview.expenseDrafts) {
         preview.expenseDrafts.filter { it.isDuplicate }
     }
-    val uncertainCount = remember(preview.expenseDrafts) {
-        preview.expenseDrafts.count { it.isUncertainCategory && it.included }
+    val uncertainCount = remember(readyDrafts) {
+        readyDrafts.count { it.isUncertainCategory && it.included }
     }
+
+    val availableTabs = remember(readyDrafts.size, preview.creditDrafts.size, duplicateDrafts.size) {
+        buildList {
+            if (readyDrafts.isNotEmpty() || (preview.creditDrafts.isEmpty() && duplicateDrafts.isEmpty())) {
+                add(ReviewTab.MONEY_OUT to "Money out (${readyDrafts.size})")
+            }
+            if (preview.creditDrafts.isNotEmpty()) {
+                add(ReviewTab.MONEY_IN to "Money in (${preview.creditDrafts.size})")
+            }
+            if (duplicateDrafts.isNotEmpty()) {
+                add(ReviewTab.DUPLICATES to "Duplicates (${duplicateDrafts.size})")
+            }
+        }
+    }
+    var selectedTabIndex by remember(availableTabs.size) { mutableIntStateOf(0) }
+    val activeTab = availableTabs.getOrNull(selectedTabIndex)?.first ?: ReviewTab.MONEY_OUT
+    var filterNeedsCategory by remember { mutableStateOf(false) }
 
     val selectedExpenses = remember(preview.expenseDrafts) {
         preview.expenseDrafts.filter { it.included }
@@ -111,15 +166,36 @@ fun StatementImportSheet(
     val incomeCreditCount = remember(preview.creditDrafts) {
         preview.creditDrafts.count { it.classification.countsAsIncome }
     }
+    val monthlyPayouts = remember(preview.creditDrafts) {
+        StatementImportAnalyzer.computeMonthlyPayoutTotals(preview.creditDrafts)
+    }
+    val creditsByMonth = remember(preview.creditDrafts) {
+        preview.creditDrafts.groupBy { StatementImportAnalyzer.monthKeyOf(it.date) }
+            .entries.sortedByDescending { it.key }
+    }
+    val senderCounts = remember(preview.creditDrafts) {
+        preview.creditDrafts
+            .filter { !it.isDuplicate && it.senderKey.isNotBlank() }
+            .groupingBy { it.senderKey }
+            .eachCount()
+    }
+    val eligibleCredits = remember(preview.creditDrafts) {
+        preview.creditDrafts.filter { !it.isDuplicate && it.pairReason.isBlank() }
+    }
+    val allEligibleCreditsIncome = remember(eligibleCredits) {
+        eligibleCredits.isNotEmpty() && eligibleCredits.all { it.classification.countsAsIncome }
+    }
+
     val projectedSpent = currentMonthSpentMinor + addedExpenseMinor
     val projectedIncome = currentMonthIncomeMinor + addedIncomeMinor
     val projectedRemainingBudget = monthlyBudgetMinor?.takeIf { it > 0L }?.let { it - projectedSpent }
 
-    val tabOptions = listOf(
-        "To add (${readyDrafts.size})",
-        "Dupes (${duplicateDrafts.size})",
-        "Credits (${preview.creditDrafts.size})",
-    )
+    val displayedReadyDrafts = remember(readyDrafts, filterNeedsCategory) {
+        if (filterNeedsCategory) readyDrafts.filter { it.isUncertainCategory } else readyDrafts
+    }
+    val allReadySelected = remember(readyDrafts) {
+        readyDrafts.isNotEmpty() && readyDrafts.all { it.included }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -132,61 +208,60 @@ fun StatementImportSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Review statement import",
+                            text = "Review statement",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = c.textPrimary,
                         )
-                        CodexTag(text = preview.sourceLabel)
+                        CodexTag(text = friendlySourceLabel(preview.sourceLabel))
                     }
                     Text(
-                        text = "${preview.totalParsed} rows found. Review expenses and name credit streams before saving.",
+                        text = "Nothing is saved until you tap Save.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                     )
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close import review", tint = c.textSecondary)
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close import review",
+                        tint = c.textSecondary,
+                    )
                 }
             }
 
-            // Impact preview card
+            // Friendly summary card
             CodexGroupedCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-                Text(
-                    text = "Preview impact",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = c.textPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    ImpactMetric(
-                        label = "New spending",
-                        value = "+${MoneyUtils.formatMinor(addedExpenseMinor, currencyCode)}",
-                        valueColor = c.red,
+                    SummaryMetric(
+                        label = "Money out",
+                        value = if (addedExpenseMinor > 0L) "-${MoneyUtils.formatMinor(addedExpenseMinor, currencyCode)}" else MoneyUtils.formatMinor(0L, currencyCode),
+                        subLabel = "${selectedExpenses.size} expense${if (selectedExpenses.size == 1) "" else "s"}",
+                        valueColor = c.textPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    ImpactMetric(
-                        label = "Added to monthly payout",
-                        value = "+${MoneyUtils.formatMinor(addedIncomeMinor, currencyCode)}",
-                        valueColor = c.green,
+                    SummaryMetric(
+                        label = "Money in",
+                        value = if (addedIncomeMinor > 0L) "+${MoneyUtils.formatMinor(addedIncomeMinor, currencyCode)}" else MoneyUtils.formatMinor(0L, currencyCode),
+                        subLabel = "$incomeCreditCount deposit${if (incomeCreditCount == 1) "" else "s"}",
+                        valueColor = if (addedIncomeMinor > 0L) c.green else c.textSecondary,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -200,7 +275,7 @@ fun StatementImportSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Projected remaining budget",
+                            text = "Budget left after saving",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary,
                         )
@@ -214,71 +289,46 @@ fun StatementImportSheet(
                             color = if (projectedRemainingBudget < 0L) c.red else c.accent,
                         )
                     }
-                } else if (projectedIncome > 0L) {
+                } else if (projectedIncome > 0L && (addedExpenseMinor > 0L || addedIncomeMinor > 0L)) {
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = c.border)
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Projected monthly net: ${MoneyUtils.formatMinor(projectedIncome - projectedSpent, currencyCode)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.textSecondary,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Monthly balance after saving",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary,
+                        )
+                        val net = projectedIncome - projectedSpent
+                        Text(
+                            text = MoneyUtils.formatMinor(net, currencyCode),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = if (net >= 0L) c.green else c.textPrimary,
+                        )
+                    }
                 }
             }
 
-            if (uncertainCount > 0 || preview.creditDrafts.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (uncertainCount > 0) {
-                        CodexTag(text = "$uncertainCount uncategorized", tint = c.red)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = c.cardHigh,
-                        border = BorderStroke(1.dp, c.border),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                val sampleItems = preview.expenseDrafts
-                                    .filter { it.isUncertainCategory }
-                                    .take(5)
-                                    .joinToString("; ") { "${it.expense.note.ifBlank { "item" }} (${MoneyUtils.formatMinor(it.expense.amountMinor, currencyCode)})" }
-                                val sampleCredits = preview.creditDrafts
-                                    .take(5)
-                                    .joinToString("; ") { "${it.description} (${MoneyUtils.formatMinor(it.amountMinor, currencyCode)})" }
-                                val prompt = buildString {
-                                    append("Help me classify these bank statement transactions. ")
-                                    if (sampleItems.isNotBlank()) append("Uncertain expenses: $sampleItems. ")
-                                    if (sampleCredits.isNotBlank()) append("Incoming credits: $sampleCredits. ")
-                                    append("Suggest whether each credit is salary, freelance income, refund, personal transfer, or repayment.")
-                                }
-                                onAskIntelClassify(prompt)
-                            }
-                            .testTag("statement_ask_intel_btn"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = c.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Ask AI to classify",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.accent,
-                            )
-                        }
-                    }
-                }
+            // Quiet note for auto-skipped transfers, refunds, or duplicate deposits
+            val smartParts = buildList {
+                if (preview.pairedTransferCount > 0) add("${preview.pairedTransferCount} self-transfer pair(s) skipped")
+                if (preview.pairedRefundCount > 0) add("${preview.pairedRefundCount} refund(s) matched")
+                if (preview.duplicateCreditCount > 0) add("${preview.duplicateCreditCount} duplicate deposit(s) skipped")
+            }
+            if (smartParts.isNotEmpty()) {
+                Text(
+                    text = "Smart check: ${smartParts.joinToString(" · ")}.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textSecondary,
+                )
             }
 
             if (preview.warningMessage.isNotBlank()) {
@@ -296,7 +346,7 @@ fun StatementImportSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     CodexHintBox(
-                        text = "${preview.failedChunkCount} chunk(s) could not be read. Extracted rows are safe.",
+                        text = "${preview.failedChunkCount} section(s) could not be read. Everything else is ready below.",
                         isWarning = true,
                         icon = Icons.Rounded.WarningAmber,
                         modifier = Modifier.weight(1f),
@@ -313,81 +363,271 @@ fun StatementImportSheet(
 
             if (preview.errorCount > 0 && preview.failedChunkCount == 0) {
                 CodexHintBox(
-                    text = "${preview.errorCount} row(s) could not be read: ${preview.sampleErrors.firstOrNull().orEmpty()}",
-                    isWarning = true,
-                    icon = Icons.Rounded.WarningAmber,
+                    text = "Skipped ${preview.errorCount} unreadable line(s). Everything else is ready to review.",
                 )
             }
 
-            CodexSegmentedControl(
-                options = tabOptions,
-                selectedIndex = tabIndex,
-                onSelect = { tabIndex = it },
-                testTagPrefix = "statement_import_tab",
-            )
+            if (availableTabs.size > 1) {
+                CodexSegmentedControl(
+                    options = availableTabs.map { it.second },
+                    selectedIndex = selectedTabIndex.coerceIn(0, availableTabs.lastIndex),
+                    onSelect = {
+                        selectedTabIndex = it
+                        if (availableTabs.getOrNull(it)?.first != ReviewTab.MONEY_OUT) {
+                            filterNeedsCategory = false
+                        }
+                    },
+                    testTagPrefix = "statement_import_tab",
+                )
+            }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 300.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when (tabIndex) {
-                    0 -> {
-                        if (readyDrafts.isEmpty()) {
-                            item(key = "ready_empty") {
-                                CodexHintBox(text = "No new expense rows to add.")
-                            }
-                        } else {
-                            items(readyDrafts, key = { it.id }) { item ->
-                                StatementExpenseRow(
-                                    draft = item,
-                                    currencyCode = currencyCode,
-                                    onToggleIncluded = { onToggleExpenseIncluded(item.id) },
-                                    onChangeCategory = { cat -> onUpdateExpenseCategory(item.id, cat) },
-                                )
-                            }
-                        }
-                    }
-                    1 -> {
-                        if (duplicateDrafts.isEmpty()) {
-                            item(key = "dup_empty") {
-                                CodexHintBox(text = "No possible duplicate expenses found.")
-                            }
-                        } else {
-                            items(duplicateDrafts, key = { it.id }) { item ->
-                                StatementExpenseRow(
-                                    draft = item,
-                                    currencyCode = currencyCode,
-                                    onToggleIncluded = { onToggleExpenseIncluded(item.id) },
-                                    onChangeCategory = { cat -> onUpdateExpenseCategory(item.id, cat) },
-                                )
+            when (activeTab) {
+                ReviewTab.MONEY_OUT -> if (readyDrafts.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (uncertainCount > 0 || filterNeedsCategory) {
+                            val label = if (filterNeedsCategory) "Showing needs category" else "Needs category ($uncertainCount)"
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (filterNeedsCategory) c.yellow.copy(alpha = 0.16f) else c.cardAlt,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (filterNeedsCategory) c.yellow.copy(alpha = 0.55f) else c.border,
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { filterNeedsCategory = !filterNeedsCategory }
+                                    .testTag("statement_filter_needs_category"),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (filterNeedsCategory) c.yellow else c.textSecondary,
+                                    )
+                                }
                             }
                         }
+                        Spacer(Modifier.weight(1f))
+                        if (uncertainCount > 0) {
+                            AskAiMiniButton(
+                                onClick = {
+                                    val sampleItems = readyDrafts
+                                        .filter { it.isUncertainCategory }
+                                        .take(5)
+                                        .joinToString("; ") { "${it.expense.note.ifBlank { "item" }} (${MoneyUtils.formatMinor(it.expense.amountMinor, currencyCode)})" }
+                                    onAskIntelClassify("Suggest simple spending categories for these transactions: $sampleItems")
+                                },
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                val targetIds = readyDrafts.map { it.id }.toSet()
+                                onSetExpensesIncluded(targetIds, !allReadySelected)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("statement_select_all_btn"),
+                        ) {
+                            Text(
+                                text = if (allReadySelected) "Clear" else "Select all",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.accent,
+                            )
+                        }
                     }
-                    else -> {
-                        if (preview.creditDrafts.isEmpty()) {
-                            item(key = "credit_empty") {
-                                CodexHintBox(text = "No incoming credit rows were found in this file.")
-                            }
-                        } else {
-                            item(key = "credit_note") {
-                                CodexHintBox(
-                                    text = "Name each income stream below. Salary and Freelance credits are saved separately and add up to that month's total payout.",
+                }
+
+                ReviewTab.MONEY_IN -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    onSetAllCreditsClassification(
+                                        if (allEligibleCreditsIncome) CreditClassification.IGNORE
+                                        else CreditClassification.FREELANCE_INCOME
+                                    )
+                                },
+                                enabled = eligibleCredits.isNotEmpty(),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("statement_toggle_all_credits_btn"),
+                            ) {
+                                Text(
+                                    text = if (allEligibleCreditsIncome) "Skip all deposits" else "Count all as income",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (eligibleCredits.isNotEmpty()) c.accent else c.textMuted,
                                 )
                             }
-                            items(preview.creditDrafts, key = { it.id }) { credit ->
-                                StatementCreditItemRow(
-                                    draft = credit,
-                                    currencyCode = currencyCode,
-                                    existingStreamNames = existingStreamNames,
-                                    onChangeSourceName = { name -> onUpdateCreditSourceName(credit.id, name) },
-                                    onChangeClassification = { cls -> onUpdateCreditClassification(credit.id, cls) },
-                                )
+                            Spacer(Modifier.weight(1f))
+                            AskAiMiniButton(
+                                onClick = {
+                                    val sampleCredits = preview.creditDrafts
+                                        .take(5)
+                                        .joinToString("; ") { "${it.description} (${MoneyUtils.formatMinor(it.amountMinor, currencyCode)})" }
+                                    onAskIntelClassify(
+                                        "Help me sort these incoming deposits into salary, freelance income, refund, personal transfer, or repayment: $sampleCredits"
+                                    )
+                                },
+                            )
+                        }
+
+                        if (monthlyPayouts.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                monthlyPayouts.forEach { (monthKey, totalMinor) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = c.cardHigh,
+                                        border = BorderStroke(1.dp, c.green.copy(alpha = 0.35f)),
+                                    ) {
+                                        Text(
+                                            text = "${StatementImportAnalyzer.formatMonthLabel(monthKey)}: +${MoneyUtils.formatMinor(totalMinor, currencyCode)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = c.green,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+
+                ReviewTab.DUPLICATES -> {
+                    Text(
+                        text = "Already skipped to avoid double-counting. Check any item you still want to keep.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textSecondary,
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(min = 160.dp, max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (activeTab) {
+                    ReviewTab.MONEY_OUT -> {
+                        if (displayedReadyDrafts.isEmpty()) {
+                            item(key = "ready_empty") {
+                                CodexHintBox(
+                                    text = if (filterNeedsCategory) {
+                                        "Every transaction has a category now."
+                                    } else {
+                                        "No new expenses to save from this statement."
+                                    },
+                                )
+                            }
+                        } else {
+                            items(displayedReadyDrafts, key = { it.id }) { item ->
+                                StatementExpenseRow(
+                                    draft = item,
+                                    currencyCode = currencyCode,
+                                    onToggleIncluded = { onToggleExpenseIncluded(item.id) },
+                                    onChangeCategory = { cat -> onUpdateExpenseCategory(item.id, cat) },
+                                )
+                            }
+                        }
+                    }
+
+                    ReviewTab.MONEY_IN -> {
+                        creditsByMonth.forEach { (monthKey, itemsInMonth) ->
+                            val monthIncome = itemsInMonth
+                                .filter { it.classification.countsAsIncome }
+                                .sumOf { it.amountMinor }
+                            item(key = "month_hdr_$monthKey") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = StatementImportAnalyzer.formatMonthLabel(monthKey),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.textSecondary,
+                                    )
+                                    if (monthIncome > 0L) {
+                                        Text(
+                                            text = "Payout: +${MoneyUtils.formatMinor(monthIncome, currencyCode)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = c.green,
+                                        )
+                                    }
+                                }
+                            }
+                            items(itemsInMonth, key = { it.id }) { credit ->
+                                val matchCount = senderCounts[credit.senderKey] ?: 0
+                                StatementCreditItemRow(
+                                    draft = credit,
+                                    currencyCode = currencyCode,
+                                    existingStreamNames = existingStreamNames,
+                                    matchingSenderCount = matchCount,
+                                    onChangeSourceName = { name -> onUpdateCreditSourceName(credit.id, name) },
+                                    onChangeClassification = { cls -> onUpdateCreditClassification(credit.id, cls) },
+                                    onApplyToAllMatching = {
+                                        onApplyCreditToMatchingSender(
+                                            credit.senderKey,
+                                            credit.classification,
+                                            credit.sourceName,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    ReviewTab.DUPLICATES -> {
+                        items(duplicateDrafts, key = { it.id }) { item ->
+                            StatementExpenseRow(
+                                draft = item,
+                                currencyCode = currencyCode,
+                                onToggleIncluded = { onToggleExpenseIncluded(item.id) },
+                                onChangeCategory = { cat -> onUpdateExpenseCategory(item.id, cat) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            val totalToSave = selectedExpenses.size + incomeCreditCount
+            val saveLabel = when {
+                totalToSave <= 0 -> "Nothing selected"
+                selectedExpenses.isNotEmpty() && incomeCreditCount == 0 ->
+                    "Save ${selectedExpenses.size} expense${if (selectedExpenses.size == 1) "" else "s"}"
+                selectedExpenses.isEmpty() && incomeCreditCount > 0 ->
+                    "Save $incomeCreditCount deposit${if (incomeCreditCount == 1) "" else "s"}"
+                else -> "Save $totalToSave transactions"
             }
 
             Row(
@@ -397,16 +637,15 @@ fun StatementImportSheet(
                 CodexSoftButton(
                     text = "Cancel",
                     onClick = onDismiss,
-                    modifier = Modifier.weight(0.8f),
+                    modifier = Modifier.weight(0.75f),
                 )
-                val totalToSave = selectedExpenses.size + incomeCreditCount
                 CodexPrimaryButton(
-                    text = if (totalToSave > 0) "Import $totalToSave item(s)" else "Nothing selected",
+                    text = saveLabel,
                     icon = Icons.Rounded.CheckCircle,
                     enabled = totalToSave > 0,
                     onClick = onConfirm,
                     modifier = Modifier
-                        .weight(1.4f)
+                        .weight(1.45f)
                         .testTag("confirm_csv_import_btn"),
                 )
             }
@@ -415,10 +654,45 @@ fun StatementImportSheet(
 }
 
 @Composable
-private fun ImpactMetric(
+private fun AskAiMiniButton(onClick: () -> Unit) {
+    val c = CasheroTheme.colors
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = c.cardHigh,
+        border = BorderStroke(1.dp, c.border),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag("statement_ask_intel_btn"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = c.accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = "Ask AI",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = c.accent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryMetric(
     label: String,
     value: String,
-    valueColor: androidx.compose.ui.graphics.Color,
+    subLabel: String,
+    valueColor: Color,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -438,6 +712,11 @@ private fun ImpactMetric(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        Text(
+            text = subLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = CasheroTheme.colors.textMuted,
+        )
     }
 }
 
@@ -450,16 +729,14 @@ private fun StatementExpenseRow(
 ) {
     val c = CasheroTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
+    val showNeedsCategory = draft.isUncertainCategory && draft.included
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (draft.included) c.card else c.cardAlt,
         border = BorderStroke(
             width = 1.dp,
-            color = when {
-                draft.isUncertainCategory && draft.included -> c.red.copy(alpha = 0.45f)
-                else -> c.border
-            },
+            color = if (showNeedsCategory) c.yellow.copy(alpha = 0.42f) else c.border,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -480,27 +757,46 @@ private fun StatementExpenseRow(
                     text = draft.expense.note.ifBlank { draft.expense.category },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = c.textPrimary,
+                    color = if (draft.included) c.textPrimary else c.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "${draft.expense.date} · ${draft.expense.wallet}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = c.textSecondary,
+                    color = c.textMuted,
                     maxLines = 1,
                 )
-                Box {
+                if (draft.pairReason.isNotBlank()) {
                     Text(
-                        text = if (draft.isUncertainCategory) "${draft.expense.category} (tap to review)" else draft.expense.category,
+                        text = draft.pairReason,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (draft.isUncertainCategory) c.red else c.accent,
+                        color = c.yellow,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { menuOpen = true }
-                            .padding(vertical = 4.dp),
-                    )
+                            .padding(vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = if (showNeedsCategory) "Needs category" else draft.expense.category,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (showNeedsCategory) c.yellow else c.accent,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = "Change category",
+                            tint = if (showNeedsCategory) c.yellow else c.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         ExpenseCategory.entries.forEach { cat ->
                             DropdownMenuItem(
@@ -514,7 +810,7 @@ private fun StatementExpenseRow(
                     }
                 }
             }
-            Column(horizontalAlignment = Alignment.End) {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = MoneyUtils.formatMinor(draft.expense.amountMinor, currencyCode),
                     style = MaterialTheme.typography.labelLarge.copy(
@@ -522,13 +818,13 @@ private fun StatementExpenseRow(
                         fontFeatureSettings = "tnum",
                     ),
                     fontWeight = FontWeight.Bold,
-                    color = c.textPrimary,
+                    color = if (draft.included) c.textPrimary else c.textMuted,
                 )
                 if (draft.isDuplicate) {
                     Text(
-                        text = "Possible dupe",
+                        text = "Already saved?",
                         style = MaterialTheme.typography.labelSmall,
-                        color = c.red,
+                        color = c.yellow,
                     )
                 }
             }
@@ -542,23 +838,29 @@ private fun StatementCreditItemRow(
     draft: StatementCreditDraft,
     currencyCode: String,
     existingStreamNames: List<String>,
+    matchingSenderCount: Int,
     onChangeSourceName: (String) -> Unit,
     onChangeClassification: (CreditClassification) -> Unit,
+    onApplyToAllMatching: () -> Unit,
 ) {
     val c = CasheroTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
+    var editingName by remember(draft.id) { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = c.card,
-        border = BorderStroke(1.dp, if (draft.classification.countsAsIncome) c.green.copy(alpha = 0.4f) else c.border),
+        color = if (draft.isDuplicate) c.cardAlt else c.card,
+        border = BorderStroke(
+            1.dp,
+            if (draft.classification.countsAsIncome) c.green.copy(alpha = 0.35f) else c.border,
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -567,18 +869,33 @@ private fun StatementCreditItemRow(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = draft.description,
+                        text = draft.sourceName.ifBlank { draft.description },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = c.textPrimary,
-                        maxLines = 2,
+                        color = if (draft.isDuplicate) c.textSecondary else c.textPrimary,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${draft.date} · ${draft.wallet}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = c.textSecondary,
+                        color = c.textMuted,
                     )
+                    if (draft.isDuplicate) {
+                        Text(
+                            text = "Already saved?",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.yellow,
+                        )
+                    } else if (draft.pairReason.isNotBlank()) {
+                        Text(
+                            text = draft.pairReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.yellow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Text(
                     text = "+${MoneyUtils.formatMinor(draft.amountMinor, currencyCode)}",
@@ -591,67 +908,122 @@ private fun StatementCreditItemRow(
                 )
             }
 
-            if (draft.classification.countsAsIncome) {
-                OutlinedTextField(
-                    value = draft.sourceName,
-                    onValueChange = onChangeSourceName,
-                    label = { Text("Source / stream name") },
-                    placeholder = { Text("e.g. Upwork, Acme client, Salary") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("credit_source_name_${draft.id}"),
-                )
-                if (existingStreamNames.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (draft.classification.countsAsIncome) c.cardHigh else c.cardAlt,
+                        border = BorderStroke(1.dp, c.border),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { menuOpen = true },
                     ) {
-                        existingStreamNames.take(5).forEach { streamName ->
-                            CodexPillChip(
-                                text = streamName,
-                                selected = draft.sourceName.equals(streamName, ignoreCase = true),
-                                onClick = { onChangeSourceName(streamName) },
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val badgeSuffix = if (draft.classification.countsAsIncome) " · Income" else " · Skipped"
+                            Text(
+                                text = "${draft.classification.label}$badgeSuffix",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (draft.classification.countsAsIncome) c.accent else c.textSecondary,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ExpandMore,
+                                contentDescription = "Change deposit type",
+                                tint = if (draft.classification.countsAsIncome) c.accent else c.textSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        CreditClassification.entries.forEach { option ->
+                            val suffix = if (option.countsAsIncome) " (count as income)" else " (skip)"
+                            DropdownMenuItem(
+                                text = { Text("${option.label}$suffix") },
+                                onClick = {
+                                    onChangeClassification(option)
+                                    menuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!draft.isDuplicate && matchingSenderCount >= 2) {
+                        TextButton(
+                            onClick = onApplyToAllMatching,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = "Apply to $matchingSenderCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.accent,
+                            )
+                        }
+                    }
+                    if (draft.classification.countsAsIncome) {
+                        TextButton(
+                            onClick = { editingName = !editingName },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (editingName) Icons.Rounded.ExpandLess else Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (editingName) "Done" else "Rename",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.textSecondary,
                             )
                         }
                     }
                 }
             }
 
-            Box {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (draft.classification.countsAsIncome) c.cardHigh else c.cardAlt,
-                    border = BorderStroke(1.dp, c.border),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { menuOpen = true },
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val badgeSuffix = if (draft.classification.countsAsIncome) " · adds to payout" else " · excluded"
-                        Text(
-                            text = "${draft.classification.label}$badgeSuffix",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (draft.classification.countsAsIncome) c.accent else c.textSecondary,
-                        )
-                    }
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    CreditClassification.entries.forEach { option ->
-                        val suffix = if (option.countsAsIncome) " (adds to monthly payout)" else " (excluded)"
-                        DropdownMenuItem(
-                            text = { Text("${option.label}$suffix") },
-                            onClick = {
-                                onChangeClassification(option)
-                                menuOpen = false
-                            },
-                        )
+            AnimatedVisibility(
+                visible = draft.classification.countsAsIncome && editingName,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = draft.sourceName,
+                        onValueChange = onChangeSourceName,
+                        label = { Text("Source name") },
+                        placeholder = { Text("e.g. Upwork, Acme client, Salary") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("credit_source_name_${draft.id}"),
+                    )
+                    if (existingStreamNames.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            existingStreamNames.take(5).forEach { streamName ->
+                                CodexPillChip(
+                                    text = streamName,
+                                    selected = draft.sourceName.equals(streamName, ignoreCase = true),
+                                    onClick = { onChangeSourceName(streamName) },
+                                )
+                            }
+                        }
                     }
                 }
             }

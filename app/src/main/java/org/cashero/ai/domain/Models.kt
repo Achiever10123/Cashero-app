@@ -289,6 +289,7 @@ data class StatementExpenseDraft(
     val isDuplicate: Boolean,
     val isUncertainCategory: Boolean,
     val included: Boolean,
+    val pairReason: String = "",
 )
 
 data class StatementCreditDraft(
@@ -299,7 +300,27 @@ data class StatementCreditDraft(
     val wallet: String,
     val classification: CreditClassification,
     val sourceName: String = "",
+    val isDuplicate: Boolean = false,
+    val senderKey: String = "",
+    val pairReason: String = "",
 )
+
+@Serializable
+data class SavedSenderRule(
+    val senderKey: String,
+    val classification: CreditClassification,
+    val sourceName: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class LastImportBatch(
+    val expenseIds: List<String>,
+    val incomeRecordIds: List<String>,
+    val createdStreamIds: List<String>,
+    val savedAtMs: Long = System.currentTimeMillis(),
+) {
+    val totalCount: Int get() = expenseIds.size + incomeRecordIds.size
+}
 
 enum class BudgetPaceStatus(val label: String) {
     UNDER("Under pace"),

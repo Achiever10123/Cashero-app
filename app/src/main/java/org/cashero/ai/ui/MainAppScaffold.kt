@@ -202,6 +202,7 @@ fun MainAppScaffold(
     val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
     val activeImportJob by viewModel.activeImportJob.collectAsStateWithLifecycle()
     val statementReviewQueue by viewModel.statementReviewQueue.collectAsStateWithLifecycle()
+    val lastImportBatch by viewModel.lastImportBatch.collectAsStateWithLifecycle()
     val pendingGuestMergePreview by viewModel.pendingGuestMergePreview.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     var launchStatementAfterOnboarding by remember { mutableStateOf(false) }
@@ -625,6 +626,11 @@ fun MainAppScaffold(
                             item = if (pendingCsvImport == null) statementReviewQueue.firstOrNull() else null,
                             onReview = { jobId -> viewModel.openQueuedStatementReview(jobId) },
                             onDismiss = { jobId -> viewModel.dismissQueuedStatementReview(jobId) },
+                        )
+                        org.cashero.ai.ui.components.StatementUndoImportBanner(
+                            batch = if (pendingCsvImport == null && statementReviewQueue.isEmpty()) lastImportBatch else null,
+                            onUndo = { viewModel.undoLastImport() },
+                            onDismiss = { viewModel.dismissUndoLastImport() },
                         )
 
                         Box(modifier = Modifier.weight(1f)) {
@@ -1080,9 +1086,14 @@ fun MainAppScaffold(
             monthlyBudgetMinor = state.settings.monthlyBudgetMinor,
             existingStreamNames = existingStreamNames,
             onToggleExpenseIncluded = { viewModel.toggleCsvExpenseIncluded(it) },
+            onSetExpensesIncluded = { ids, included -> viewModel.setCsvExpensesIncludedByIds(ids, included) },
             onUpdateExpenseCategory = { id, cat -> viewModel.updateCsvExpenseCategory(id, cat) },
             onUpdateCreditClassification = { id, cls -> viewModel.updateCsvCreditClassification(id, cls) },
             onUpdateCreditSourceName = { id, name -> viewModel.updateCsvCreditSourceName(id, name) },
+            onSetAllCreditsClassification = { cls -> viewModel.setAllCsvCreditsClassification(cls) },
+            onApplyCreditToMatchingSender = { key, cls, name ->
+                viewModel.applyCreditRuleToMatchingSender(key, cls, name)
+            },
             onAskIntelClassify = { prompt ->
                 viewModel.dismissCsvImportPreview()
                 askIntelWithPrompt(prompt)

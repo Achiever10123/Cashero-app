@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.cashero.ai.domain.ImportChunkResultPayload
+import org.cashero.ai.domain.SavedSenderRule
+import org.cashero.ai.domain.StatementImportAnalyzer
 import org.cashero.ai.domain.StatementImportJob
 import org.cashero.ai.domain.StatementImportLimits
 import org.cashero.ai.domain.StatementReviewQueueItem
@@ -214,5 +216,33 @@ class StatementImportStore(
 
     suspend fun cleanupStagedFilesOnly(jobId: String) = withContext(Dispatchers.IO) {
         runCatching { File(appContext.filesDir, "pending_imports/$jobId").deleteRecursively() }
+    }
+
+    private fun senderRulesKey(): String = "rules|credit_senders"
+
+    suspend fun getSenderRules(userId: String): Map<String, SavedSenderRule> {
+        val all = dao.getRecordsByCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
+        val raw = all.firstOrNull { it.recordId == senderRulesKey() }?.payloadJson ?: return emptyMap()
+        return runCatching {
+            val list = json.decodeFromString<List<SavedSenderRule>>(raw)
+            list.associateBy { it.senderKey }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveSenderRules(userId: String, rules: Map<String, SavedSenderRule>) {
+        val capped = rules.values
+            .filter { it.senderKey.isNotBlank() }
+            .sortedByDescending { it.updatedAt }
+            .take(StatementImportAnalyzer.MAX_SAVED_SENDER_RULES)
+        dao.upsertRecord(
+            WorkspaceRecordEntity(
+                userId = safeUser(userId),
+                collection = RecordCollections.STATEMENT_IMPORT_JOBS,
+                recordId = senderRulesKey(),
+                isDemo = false,
+                payloadJson = json.encodeToString(capped),
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
     }
 }

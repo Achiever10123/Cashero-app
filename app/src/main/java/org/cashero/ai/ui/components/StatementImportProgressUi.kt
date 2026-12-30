@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.cashero.ai.domain.ImportEtaEstimator
+import org.cashero.ai.domain.LastImportBatch
 import org.cashero.ai.domain.StatementFileFormat
 import org.cashero.ai.domain.StatementImportJob
 import org.cashero.ai.domain.StatementReviewQueueItem
@@ -461,6 +463,85 @@ fun StatementReviewReadyBanner(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Dismiss review banner",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatementUndoImportBanner(
+    batch: LastImportBatch?,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = batch != null && batch.totalCount > 0,
+        enter = slideInVertically { -it } + fadeIn(),
+        exit = slideOutVertically { -it } + fadeOut(),
+        modifier = modifier,
+    ) {
+        if (batch == null) return@AnimatedVisibility
+        val c = CasheroTheme.colors
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = c.card,
+            border = BorderStroke(1.dp, c.borderStrong),
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .testTag("statement_undo_import_banner"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Undo,
+                    contentDescription = null,
+                    tint = c.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Saved ${batch.totalCount} transaction${if (batch.totalCount == 1) "" else "s"}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Changed your mind? Undo removes only this batch.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = onUndo,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("statement_undo_import_btn"),
+                ) {
+                    Text("Undo", fontWeight = FontWeight.Bold, color = c.accent)
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("statement_undo_import_dismiss_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss undo banner",
                         tint = c.textSecondary,
                         modifier = Modifier.size(18.dp),
                     )
