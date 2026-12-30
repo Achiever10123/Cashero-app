@@ -21,13 +21,16 @@ import org.cashero.ai.CasheroApplication
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.NotificationHelper
 import org.cashero.ai.data.PdfStatementParser
+import org.cashero.ai.data.PdfTextExtractor
 import org.cashero.ai.data.StatementImportStore
 import org.cashero.ai.domain.Expense
+import org.cashero.ai.domain.ImportChunkMode
 import org.cashero.ai.domain.ImportChunkResultPayload
 import org.cashero.ai.domain.ImportChunkState
 import org.cashero.ai.domain.ImportChunkStatus
 import org.cashero.ai.domain.ImportEtaEstimator
 import org.cashero.ai.domain.MultiFormatStatementParser
+import org.cashero.ai.domain.PdfTextStatementParser
 import org.cashero.ai.domain.QueuedCreditRow
 import org.cashero.ai.domain.StatementChunkPlanner
 import org.cashero.ai.domain.StatementFileFormat
@@ -182,44 +185,283 @@ class StatementImportWorker(
             "Processed the first ${StatementImportLimits.MAX_PDF_PAGES} of $pageCount pages. Import a shorter range for the rest."
         } else initialJob.warningMessage
 
-        val plannedChunks = if (initialJob.chunks.isNotEmpty()) {
-            initialJob.chunks.map {
-                if (it.status == ImportChunkStatus.RUNNING) it.copy(status = ImportChunkStatus.PENDING) else it
-            }
-        } else {
-            StatementChunkPlanner.planPdfChunks(pagesToProcess)
-        }
-
         val parallelism = chooseParallelism(app)
         val geminiAi = GeminiAiService()
+
+        // Resuming or retrying an existing hybrid job: reuse saved chunk plan and modes.
+        if (initialJob.chunks.isNotEmpty()) {
+            val resumedChunks = initialJob.chunks.map {
+                if (it.status == ImportChunkStatus.RUNNING) it.copy(status = ImportChunkStatus.PENDING) else it
+            }
+            val resumeJob = initialJob.copy(
+                status = StatementImportStatus.RUNNING,
+                totalPages = pagesToProcess,
+                totalChunks = resumedChunks.size,
+                chunks = resumedChunks,
+                parallelism = parallelism,
+                warningMessage = warning,
+                statusMessage = "Retrying remaining statement chunk(s)...",
+            )
+            store.saveJob(userId, resumeJob)
+            return executeHybridPdfChunks(app, store, userId, resumeJob, pdfFile, parallelism, geminiAi)
+        }
+
+        // Phase 1: Fast on-device embedded text extraction + local rule parsing (0 AI calls).
+        store.saveJob(
+            userId,
+            initialJob.copy(
+                status = StatementImportStatus.RUNNING,
+                totalPages = pagesToProcess,
+                parallelism = parallelism,
+                warningMessage = warning,
+                statusMessage = "Scanning $pagesToProcess PDF page(s) locally for instant text...",
+            ),
+        )
+
+        val localStartMs = System.currentTimeMillis()
+        val extractedPages = PdfTextExtractor.extractPagesText(app, pdfFile, pagesToProcess).getOrNull()
+
+        val localExpenses = mutableListOf<Expense>()
+        val localCredits = mutableListOf<QueuedCreditRow>()
+        val localUncertainIds = mutableListOf<String>()
+        val localPageIndices = mutableListOf<Int>()
+        val textAiPages = mutableListOf<Pair<Int, String>>()
+        val imageAiPageIndices = mutableListOf<Int>()
+        var skippedSummaryPages = 0
+
+        if (extractedPages != null && extractedPages.isNotEmpty()) {
+            for (p in 0 until min(pagesToProcess, extractedPages.size)) {
+                val pageText = extractedPages[p]
+                if (PdfTextStatementParser.isUsableExtractedText(pageText)) {
+                    val localRes = PdfTextStatementParser.parseExtractedPageText(pageText, initialJob.currency)
+                    when {
+                        localRes.isConfident -> {
+                            localPageIndices += p
+                            localExpenses += localRes.expenses
+                            localCredits += localRes.credits.map { QueuedCreditRow.from(it) }
+                            localUncertainIds += localRes.uncertainExpenseIds
+                        }
+                        localRes.isLikelyNonTransactionPage -> skippedSummaryPages++
+                        else -> textAiPages += (p to pageText)
+                    }
+                } else {
+                    imageAiPageIndices += p
+                }
+            }
+            for (p in extractedPages.size until pagesToProcess) {
+                imageAiPageIndices += p
+            }
+        } else {
+            for (p in 0 until pagesToProcess) {
+                imageAiPageIndices += p
+            }
+        }
+
+        val localDurationMs = (System.currentTimeMillis() - localStartMs).coerceAtLeast(50L)
+        val chunks = mutableListOf<ImportChunkState>()
+        var nextIdx = 0
+
+        if (localExpenses.isNotEmpty() || localCredits.isNotEmpty()) {
+            val localChunkIdx = nextIdx++
+            store.saveChunkResult(
+                userId,
+                ImportChunkResultPayload(
+                    jobId = initialJob.jobId,
+                    chunkIndex = localChunkIdx,
+                    expenses = localExpenses,
+                    credits = localCredits,
+                    uncertainExpenseIds = localUncertainIds,
+                ),
+            )
+            chunks += ImportChunkState(
+                index = localChunkIdx,
+                label = "Fast text (${localPageIndices.size}p)",
+                startIdx = 0,
+                endIdxExclusive = localPageIndices.size,
+                status = ImportChunkStatus.COMPLETED,
+                durationMs = localDurationMs,
+                expenseCount = localExpenses.size,
+                creditCount = localCredits.size,
+                mode = ImportChunkMode.LOCAL_TEXT,
+                pageIndices = localPageIndices.toList(),
+            )
+        }
+
+        // Phase 2: Group digital pages needing AI into compact text-only fallback chunks.
+        var curTextPages = mutableListOf<Int>()
+        var curTextChars = 0
+        fun flushTextChunk() {
+            if (curTextPages.isEmpty()) return
+            val label = formatPagesLabel("Text AI", curTextPages)
+            chunks += ImportChunkState(
+                index = nextIdx++,
+                label = label,
+                startIdx = curTextPages.first(),
+                endIdxExclusive = curTextPages.last() + 1,
+                mode = ImportChunkMode.TEXT_AI,
+                pageIndices = curTextPages.toList(),
+            )
+            curTextPages = mutableListOf()
+            curTextChars = 0
+        }
+        for ((pageIdx, pageText) in textAiPages) {
+            val len = pageText.length
+            if (curTextPages.isNotEmpty() && (curTextPages.size >= 3 || curTextChars + len > TEXT_AI_CHUNK_MAX_CHARS)) {
+                flushTextChunk()
+            }
+            curTextPages += pageIdx
+            curTextChars += len
+        }
+        flushTextChunk()
+
+        // Phase 3: Group scanned/image-only pages into bitmap AI fallback chunks.
+        imageAiPageIndices.chunked(StatementImportLimits.PDF_PAGES_PER_CHUNK).forEach { slice ->
+            chunks += ImportChunkState(
+                index = nextIdx++,
+                label = formatPagesLabel("Image AI", slice),
+                startIdx = slice.first(),
+                endIdxExclusive = slice.last() + 1,
+                mode = ImportChunkMode.IMAGE_AI,
+                pageIndices = slice,
+            )
+        }
+
+        val summary = buildHybridSummary(
+            localPages = localPageIndices.size,
+            textAiPages = textAiPages.size,
+            imageAiPages = imageAiPageIndices.size,
+            skippedPages = skippedSummaryPages,
+        )
+        val completedCount = chunks.count { it.status == ImportChunkStatus.COMPLETED }
+        val localTxCount = localExpenses.size + localCredits.size
+
+        if (chunks.isEmpty()) {
+            return failWithMessage(
+                store, userId, initialJob.copy(parseSummary = summary),
+                "No transactions could be read from this PDF statement.",
+            )
+        }
+
         val setupJob = initialJob.copy(
             status = StatementImportStatus.RUNNING,
             totalPages = pagesToProcess,
-            totalChunks = plannedChunks.size,
-            chunks = plannedChunks,
+            processedPages = localPageIndices.size + skippedSummaryPages,
+            totalChunks = chunks.size,
+            completedChunks = completedCount,
+            failedChunks = 0,
+            foundExpenses = localExpenses.size,
+            foundCredits = localCredits.size,
+            avgChunkDurationMs = 0L, // Keep ETA calibrated exclusively to remaining AI chunks.
+            chunks = chunks,
             parallelism = parallelism,
             warningMessage = warning,
-            statusMessage = "Splitting $pagesToProcess page(s) into ${plannedChunks.size} chunks...",
+            parseSummary = summary,
+            statusMessage = when {
+                completedCount == chunks.size -> "Fast text read complete ($localTxCount found)"
+                completedCount > 0 -> "Fast text read ${localPageIndices.size}p ($localTxCount found). Checking ${chunks.size - completedCount} AI fallback chunk(s)..."
+                else -> "Processing ${chunks.size} chunk(s) ($summary)..."
+            },
         )
         store.saveJob(userId, setupJob)
 
-        return runParallelChunks(
-            store = store,
-            userId = userId,
-            initialJob = setupJob,
-            parallelism = parallelism,
-        ) { chunk ->
-            PdfStatementParser.parsePdfChunkFromFile(
-                file = pdfFile,
-                jobId = setupJob.jobId,
-                chunkIndex = chunk.index,
-                startPage = chunk.startIdx,
-                endPageExclusive = chunk.endIdxExclusive,
-                batchLabel = chunk.label,
-                defaultCurrency = setupJob.currency,
-                geminiAi = geminiAi,
-            )
+        // All digital pages parsed locally with zero AI calls needed!
+        if (completedCount == chunks.size) {
+            finalizeToReviewQueue(store, userId, setupJob, cleanStagedFiles = true)
+            return Result.success()
         }
+
+        return executeHybridPdfChunks(app, store, userId, setupJob, pdfFile, parallelism, geminiAi)
+    }
+
+    private suspend fun executeHybridPdfChunks(
+        app: CasheroApplication,
+        store: StatementImportStore,
+        userId: String,
+        job: StatementImportJob,
+        pdfFile: File,
+        parallelism: Int,
+        geminiAi: GeminiAiService,
+    ): Result = runParallelChunks(
+        store = store,
+        userId = userId,
+        initialJob = job,
+        parallelism = parallelism,
+    ) { chunk ->
+        val indices = chunk.pageIndices.ifEmpty { (chunk.startIdx until chunk.endIdxExclusive).toList() }
+        when (chunk.mode) {
+            ImportChunkMode.TEXT_AI -> {
+                val text = PdfTextExtractor.extractSelectedPagesText(app, pdfFile, indices).getOrNull().orEmpty()
+                if (text.isNotBlank()) {
+                    PdfStatementParser.parseTextChunkWithAutoSplit(
+                        text = text,
+                        jobId = job.jobId,
+                        chunkIndex = chunk.index,
+                        batchLabel = chunk.label,
+                        defaultCurrency = job.currency,
+                        geminiAi = geminiAi,
+                    )
+                } else {
+                    PdfStatementParser.parsePdfPagesListFromFile(
+                        file = pdfFile,
+                        jobId = job.jobId,
+                        chunkIndex = chunk.index,
+                        pageIndices = indices,
+                        batchLabel = chunk.label,
+                        defaultCurrency = job.currency,
+                        geminiAi = geminiAi,
+                    )
+                }
+            }
+            ImportChunkMode.IMAGE_AI -> {
+                PdfStatementParser.parsePdfPagesListFromFile(
+                    file = pdfFile,
+                    jobId = job.jobId,
+                    chunkIndex = chunk.index,
+                    pageIndices = indices,
+                    batchLabel = chunk.label,
+                    defaultCurrency = job.currency,
+                    geminiAi = geminiAi,
+                )
+            }
+            else -> {
+                PdfStatementParser.parsePdfChunkFromFile(
+                    file = pdfFile,
+                    jobId = job.jobId,
+                    chunkIndex = chunk.index,
+                    startPage = chunk.startIdx,
+                    endPageExclusive = chunk.endIdxExclusive,
+                    batchLabel = chunk.label,
+                    defaultCurrency = job.currency,
+                    geminiAi = geminiAi,
+                )
+            }
+        }
+    }
+
+    private fun formatPagesLabel(prefix: String, zeroBasedPages: List<Int>): String {
+        if (zeroBasedPages.isEmpty()) return prefix
+        val first = zeroBasedPages.first() + 1
+        val last = zeroBasedPages.last() + 1
+        val isContiguous = zeroBasedPages.size == (last - first + 1)
+        return when {
+            zeroBasedPages.size == 1 -> "$prefix p.$first"
+            isContiguous -> "$prefix p.$first-$last"
+            else -> "$prefix p.${zeroBasedPages.joinToString(",") { (it + 1).toString() }.take(24)}"
+        }
+    }
+
+    private fun buildHybridSummary(
+        localPages: Int,
+        textAiPages: Int,
+        imageAiPages: Int,
+        skippedPages: Int,
+    ): String {
+        val parts = mutableListOf<String>()
+        if (localPages > 0) parts += "Fast text: ${localPages}p"
+        if (textAiPages > 0) parts += "Text AI: ${textAiPages}p"
+        if (imageAiPages > 0) parts += "Image AI: ${imageAiPages}p"
+        if (parts.isEmpty() && skippedPages > 0) parts += "No transaction pages"
+        return parts.joinToString(" · ")
     }
 
     private suspend fun processImagesJob(
@@ -332,7 +574,10 @@ class StatementImportWorker(
                                 val eta = ImportEtaEstimator.estimateRemainingSeconds(newAvg, remainingCount, parallelism)
                                 val processedPages = updatedChunks
                                     .filter { it.status == ImportChunkStatus.COMPLETED || it.status == ImportChunkStatus.FAILED }
-                                    .sumOf { (it.endIdxExclusive - it.startIdx).coerceAtLeast(0) }
+                                    .sumOf {
+                                        if (it.pageIndices.isNotEmpty()) it.pageIndices.size
+                                        else (it.endIdxExclusive - it.startIdx).coerceAtLeast(0)
+                                    }
                                 val totalExp = updatedChunks.sumOf { it.expenseCount }
                                 val totalCred = updatedChunks.sumOf { it.creditCount }
 
@@ -370,7 +615,10 @@ class StatementImportWorker(
                                 val eta = ImportEtaEstimator.estimateRemainingSeconds(currentJob.avgChunkDurationMs, remainingCount, parallelism)
                                 val processedPages = updatedChunks
                                     .filter { it.status == ImportChunkStatus.COMPLETED || it.status == ImportChunkStatus.FAILED }
-                                    .sumOf { (it.endIdxExclusive - it.startIdx).coerceAtLeast(0) }
+                                    .sumOf {
+                                        if (it.pageIndices.isNotEmpty()) it.pageIndices.size
+                                        else (it.endIdxExclusive - it.startIdx).coerceAtLeast(0)
+                                    }
 
                                 currentJob = currentJob.copy(
                                     chunks = updatedChunks,
@@ -446,10 +694,14 @@ class StatementImportWorker(
             .forEach { errors += "${it.label}: ${it.errorMessage}" }
 
         val labelSuffix = if (job.stopAndReviewRequested) " (Partial)" else ""
+        val modeNote = when {
+            job.parseSummary.isNotBlank() -> " · ${job.parseSummary}"
+            else -> ""
+        }
         val reviewItem = StatementReviewQueueItem(
             jobId = job.jobId,
             fileName = job.fileName,
-            sourceLabel = "${job.format.label}$labelSuffix",
+            sourceLabel = "${job.format.label}$labelSuffix$modeNote",
             format = job.format,
             expenses = mergedExpenses,
             credits = mergedCredits,
@@ -518,6 +770,7 @@ class StatementImportWorker(
 
     companion object {
         private const val TAG = "StatementImportWorker"
+        private const val TEXT_AI_CHUNK_MAX_CHARS = 5_000
         private const val KEY_USER_ID = "user_id"
         private const val KEY_JOB_ID = "job_id"
 

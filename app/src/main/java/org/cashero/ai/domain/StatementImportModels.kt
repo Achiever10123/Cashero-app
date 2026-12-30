@@ -55,6 +55,14 @@ enum class ImportChunkStatus {
 }
 
 @Serializable
+enum class ImportChunkMode {
+    AUTO,
+    LOCAL_TEXT,
+    TEXT_AI,
+    IMAGE_AI,
+}
+
+@Serializable
 data class ImportChunkState(
     val index: Int,
     val label: String,
@@ -65,6 +73,8 @@ data class ImportChunkState(
     val expenseCount: Int = 0,
     val creditCount: Int = 0,
     val errorMessage: String = "",
+    val mode: ImportChunkMode = ImportChunkMode.AUTO,
+    val pageIndices: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -93,6 +103,7 @@ data class StatementImportJob(
     val cancelRequested: Boolean = false,
     val warningMessage: String = "",
     val errorMessage: String = "",
+    val parseSummary: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {

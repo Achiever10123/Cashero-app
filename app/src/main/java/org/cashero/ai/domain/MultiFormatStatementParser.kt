@@ -8,12 +8,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
-import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.time.LocalDate
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
 import kotlin.math.abs
 
 object MultiFormatStatementParser {
@@ -526,46 +526,86 @@ object MultiFormatStatementParser {
 
     fun parseXlsxFile(file: File, accountCurrency: String): CsvImportResult {
         var sharedStrings = emptyList<String>()
-        val sheetXmlEntries = mutableListOf<Pair<String, String>>()
+        val sheetEntryNames = mutableListOf<String>()
         var totalEntries = 0
         var totalUncompressed = 0L
 
         return runCatching {
-            ZipInputStream(BufferedInputStream(file.inputStream())).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
+            // Use ZipFile (reads Central Directory) instead of ZipInputStream because Excel/bank
+            // generators often write local file headers with size=0 and data descriptors, causing
+            // ZipInputStream to throw "invalid entry size (expected 0 but got N bytes)".
+            ZipFile(file).use { zip ->
+                var sharedStringsEntryName: String? = null
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
                     totalEntries++
                     if (totalEntries > StatementImportLimits.MAX_XLSX_ENTRIES) {
                         throw IllegalArgumentException("Spreadsheet contains too many internal entries and was rejected for safety.")
                     }
-                    val entryName = entry.name.replace('\\', '/').lowercase()
-                    if (!entry.isDirectory && (entryName == "xl/sharedstrings.xml" || entryName.matches(Regex("xl/worksheets/sheet\\d+\\.xml")))) {
-                        val remaining = (StatementImportLimits.MAX_XLSX_UNCOMPRESSED_BYTES - totalUncompressed)
-                            .coerceAtLeast(0L)
-                        val bytes = readBoundedBytes(zip, remaining)
-                        totalUncompressed += bytes.size
-                        val xmlText = bytes.toString(Charsets.UTF_8)
-                        if (entryName == "xl/sharedstrings.xml") {
-                            sharedStrings = parseXlsxSharedStrings(xmlText)
-                        } else {
-                            sheetXmlEntries += entryName to xmlText
+                    if (entry.isDirectory) continue
+                    val normalized = entry.name.replace('\\', '/').trimStart('/').lowercase()
+                    if (normalized.contains("..")) continue
+                    when {
+                        normalized == "xl/sharedstrings.xml" -> sharedStringsEntryName = entry.name
+                        normalized.startsWith("xl/worksheets/") && normalized.endsWith(".xml") -> {
+                            sheetEntryNames += entry.name
                         }
                     }
-                    zip.closeEntry()
                 }
-            }
 
-            if (sheetXmlEntries.isEmpty()) {
-                return CsvImportResult(emptyList(), listOf("No worksheet data found in this XLSX file."), 0)
-            }
+                if (sheetEntryNames.isEmpty()) {
+                    return CsvImportResult(emptyList(), listOf("No worksheet data found in this XLSX file."), 0)
+                }
 
-            val firstSheetXml = sheetXmlEntries.sortedBy { it.first }.first().second
-            val rows = parseXlsxWorksheetRows(firstSheetXml, sharedStrings)
-            parseTabularRows(rows, accountCurrency, sourceName = "XLSX spreadsheet")
+                if (sharedStringsEntryName != null) {
+                    val entry = zip.getEntry(sharedStringsEntryName)
+                    if (entry != null) {
+                        val remaining = (StatementImportLimits.MAX_XLSX_UNCOMPRESSED_BYTES - totalUncompressed)
+                            .coerceAtLeast(0L)
+                        val bytes = zip.getInputStream(entry).use { readBoundedBytes(it, remaining) }
+                        totalUncompressed += bytes.size
+                        sharedStrings = parseXlsxSharedStrings(bytes.toString(Charsets.UTF_8))
+                    }
+                }
+
+                val sortedSheets = sheetEntryNames.sortedWith(
+                    compareBy<String>(
+                        { name ->
+                            Regex("""sheet(\d+)\.xml$""", RegexOption.IGNORE_CASE)
+                                .find(name)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: Int.MAX_VALUE
+                        },
+                        { it.lowercase() },
+                    )
+                )
+
+                var firstResult: CsvImportResult? = null
+                for (sheetName in sortedSheets) {
+                    val entry = zip.getEntry(sheetName) ?: continue
+                    val remaining = (StatementImportLimits.MAX_XLSX_UNCOMPRESSED_BYTES - totalUncompressed)
+                        .coerceAtLeast(0L)
+                    if (remaining <= 0L) {
+                        throw IllegalArgumentException("Spreadsheet exceeds safe uncompressed size limit.")
+                    }
+                    val bytes = zip.getInputStream(entry).use { readBoundedBytes(it, remaining) }
+                    totalUncompressed += bytes.size
+                    val rows = parseXlsxWorksheetRows(bytes.toString(Charsets.UTF_8), sharedStrings)
+                    val parsed = parseTabularRows(rows, accountCurrency, sourceName = "XLSX spreadsheet")
+                    if (parsed.expenses.isNotEmpty() || parsed.credits.isNotEmpty()) {
+                        return parsed
+                    }
+                    if (firstResult == null) firstResult = parsed
+                }
+                firstResult ?: CsvImportResult(emptyList(), listOf("No worksheet data found in this XLSX file."), 0)
+            }
         }.getOrElse { err ->
+            val friendly = when {
+                err is ZipException -> "Could not read this Excel (.xlsx) archive. Make sure it is not password-protected or corrupted, or re-save it as .csv."
+                else -> err.message?.takeIf { it.isNotBlank() } ?: "Could not read XLSX spreadsheet."
+            }
             CsvImportResult(
                 emptyList(),
-                listOf(err.message?.takeIf { it.isNotBlank() } ?: "Could not read XLSX spreadsheet."),
+                listOf(friendly),
                 0,
             )
         }
@@ -573,8 +613,8 @@ object MultiFormatStatementParser {
 
     internal fun parseXlsxSharedStrings(xml: String): List<String> {
         val result = mutableListOf<String>()
-        val siRegex = Regex("<si\\b[^>]*>(.*?)</si>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        val tRegex = Regex("<t\\b[^>]*>(.*?)</t>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val siRegex = Regex("<(?:[a-zA-Z0-9_]+:)?si\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_]+:)?si>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val tRegex = Regex("<(?:[a-zA-Z0-9_]+:)?t\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_]+:)?t>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         for (siMatch in siRegex.findAll(xml)) {
             val inner = siMatch.groupValues[1]
             val text = tRegex.findAll(inner).joinToString("") { decodeXmlEntities(it.groupValues[1]) }
@@ -585,12 +625,12 @@ object MultiFormatStatementParser {
 
     internal fun parseXlsxWorksheetRows(sheetXml: String, sharedStrings: List<String>): List<List<String>> {
         val rows = mutableListOf<List<String>>()
-        val rowRegex = Regex("<row\\b[^>]*>(.*?)</row>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        val cellRegex = Regex("<c\\b([^>]*)(?:>(.*?)</c>|/>)", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val rowRegex = Regex("<(?:[a-zA-Z0-9_]+:)?row\\b[^>]*?(?:/>|>(.*?)</(?:[a-zA-Z0-9_]+:)?row>)", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val cellRegex = Regex("<(?:[a-zA-Z0-9_]+:)?c\\b([^>]*?)(?:/>|>(.*?)</(?:[a-zA-Z0-9_]+:)?c>)", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         val refRegex = Regex("\\br=\"([A-Za-z]+)\\d+\"")
         val typeRegex = Regex("\\bt=\"([^\"]+)\"")
-        val valRegex = Regex("<v\\b[^>]*>(.*?)</v>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        val inlineTextRegex = Regex("<t\\b[^>]*>(.*?)</t>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val valRegex = Regex("<(?:[a-zA-Z0-9_]+:)?v\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_]+:)?v>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val inlineTextRegex = Regex("<(?:[a-zA-Z0-9_]+:)?t\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_]+:)?t>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
         for (rowMatch in rowRegex.findAll(sheetXml)) {
             if (rows.size > StatementImportLimits.MAX_STRUCTURED_ROWS) break
@@ -742,10 +782,10 @@ object MultiFormatStatementParser {
 
     private fun findTabularColumns(rawHeaders: List<String>): TabularColumns? {
         val headers = rawHeaders.map { it.trim().lowercase().replace(Regex("[^a-z0-9]"), "") }
-        val dateIdx = headers.indexOfFirst { it in listOf("date", "transactiondate", "posteddate", "valuedate", "bookingdate", "txndate") }
-        val amountIdx = headers.indexOfFirst { it in listOf("amount", "transactionamount", "txnamount", "value") }
-        val debitIdx = headers.indexOfFirst { it in listOf("debit", "withdrawal", "withdrawals", "debitamount", "moneyout", "paidout") }
-        val creditIdx = headers.indexOfFirst { it in listOf("credit", "deposit", "deposits", "creditamount", "moneyin", "paidin") }
+        val dateIdx = headers.indexOfFirst { it in listOf("date", "transactiondate", "transdate", "posteddate", "postingdate", "valuedate", "bookingdate", "txndate") }
+        val amountIdx = headers.indexOfFirst { it in listOf("amount", "transactionamount", "txnamount", "value", "amountpaid") }
+        val debitIdx = headers.indexOfFirst { it in listOf("debit", "debits", "withdrawal", "withdrawals", "debitamount", "moneyout", "paidout") }
+        val creditIdx = headers.indexOfFirst { it in listOf("credit", "credits", "deposit", "deposits", "creditamount", "lodgement", "lodgements", "moneyin", "paidin") }
         if (dateIdx < 0 || (amountIdx < 0 && debitIdx < 0 && creditIdx < 0)) return null
         return TabularColumns(
             dateIdx = dateIdx,
@@ -753,7 +793,7 @@ object MultiFormatStatementParser {
             debitIdx = debitIdx,
             creditIdx = creditIdx,
             catIdx = headers.indexOfFirst { it in listOf("category", "transactioncategory") },
-            noteIdx = headers.indexOfFirst { it in listOf("note", "description", "memo", "details", "merchant", "name", "narration", "payee", "remarks") },
+            noteIdx = headers.indexOfFirst { it in listOf("note", "description", "memo", "details", "merchant", "name", "narration", "particulars", "payee", "remarks") },
             tagsIdx = headers.indexOfFirst { it in listOf("tags", "tag", "labels") },
             typeIdx = headers.indexOfFirst { it in listOf("type", "transactiontype", "drcr", "direction") },
             walletIdx = headers.indexOfFirst { it in listOf("wallet", "account", "paymentmethod", "source", "accountname") },

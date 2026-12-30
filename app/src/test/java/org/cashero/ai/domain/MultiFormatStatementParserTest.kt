@@ -185,6 +185,134 @@ class MultiFormatStatementParserTest {
     }
 
     @Test
+    fun parseXlsxFile_handlesZeroLocalHeaderSizeAndMultiSheetNamespacedXml() {
+        val tempFile = File.createTempFile("cashero_streaming_", ".xlsx")
+        try {
+            // Create a valid XLSX where sheet1 is a summary tab and sheet2 uses XML namespace prefixes
+            // and bank-specific headers (Trans Date, Particulars, Debit, Lodgement).
+            val sheet1Bytes = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Account Summary</t></is></c></row></sheetData></worksheet>".toByteArray()
+            val sheet2Bytes = """
+                <x:worksheet>
+                  <x:sheetData>
+                    <x:row r="1">
+                      <x:c r="A1" t="inlineStr"><x:is><x:t>Trans Date</x:t></x:is></x:c>
+                      <x:c r="B1" t="inlineStr"><x:is><x:t>Particulars</x:t></x:is></x:c>
+                      <x:c r="C1" t="inlineStr"><x:is><x:t>Debit</x:t></x:is></x:c>
+                      <x:c r="D1" t="inlineStr"><x:is><x:t>Lodgement</x:t></x:is></x:c>
+                    </x:row>
+                    <x:row r="2">
+                      <x:c r="A2" t="inlineStr"><x:is><x:t>2026-12-23</x:t></x:is></x:c>
+                      <x:c r="B2" t="inlineStr"><x:is><x:t>POS Supermarket</x:t></x:is></x:c>
+                      <x:c r="C2"><x:v>25864.00</x:v></x:c>
+                      <x:c r="D2"/>
+                    </x:row>
+                    <x:row r="3">
+                      <x:c r="A3" t="inlineStr"><x:is><x:t>2026-12-24</x:t></x:is></x:c>
+                      <x:c r="B3" t="inlineStr"><x:is><x:t>Client Payout</x:t></x:is></x:c>
+                      <x:c r="C3"/>
+                      <x:c r="D3"><x:v>150000.00</x:v></x:c>
+                    </x:row>
+                  </x:sheetData>
+                </x:worksheet>
+            """.trimIndent().toByteArray()
+
+            // Write raw ZIP with STORED entries whose local file headers declare size=0 (flag bit 3)
+            // and store real sizes in the Central Directory (the exact case that crashes ZipInputStream).
+            writeZipWithZeroLocalSizes(
+                outFile = tempFile,
+                entries = listOf(
+                    "xl/worksheets/sheet1.xml" to sheet1Bytes,
+                    "xl/worksheets/sheet2.xml" to sheet2Bytes,
+                ),
+            )
+
+            val res = MultiFormatStatementParser.parseXlsxFile(tempFile, "NGN")
+            assertEquals("Unexpected errors: ${res.errors}", 1, res.expenses.size)
+            assertEquals(1, res.credits.size)
+            assertEquals(2_586_400L, res.expenses.first().amountMinor)
+            assertEquals("2026-12-23", res.expenses.first().date)
+            assertEquals("POS Supermarket", res.expenses.first().note)
+            assertEquals(15_000_000L, res.credits.first().amountMinor)
+            assertEquals("2026-12-24", res.credits.first().date)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    private fun writeZipWithZeroLocalSizes(outFile: File, entries: List<Pair<String, ByteArray>>) {
+        val out = java.io.ByteArrayOutputStream()
+        fun writeU16(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+        }
+        fun writeU32(v: Long) {
+            out.write((v and 0xFFL).toInt())
+            out.write(((v ushr 8) and 0xFFL).toInt())
+            out.write(((v ushr 16) and 0xFFL).toInt())
+            out.write(((v ushr 24) and 0xFFL).toInt())
+        }
+
+        data class CdMeta(val name: ByteArray, val crc: Long, val size: Long, val offset: Long)
+        val metas = mutableListOf<CdMeta>()
+        for ((nameStr, data) in entries) {
+            val name = nameStr.toByteArray(Charsets.UTF_8)
+            val crc32 = java.util.zip.CRC32().apply { update(data) }.value
+            val offset = out.size().toLong()
+            // Local file header with flag=0x0008 (data descriptor) and zero sizes
+            writeU32(0x04034b50L)
+            writeU16(20)
+            writeU16(0x0008)
+            writeU16(0) // STORED
+            writeU16(0)
+            writeU16(0)
+            writeU32(0) // crc in descriptor
+            writeU32(0) // compressed size = 0 in local header
+            writeU32(0) // uncompressed size = 0 in local header
+            writeU16(name.size)
+            writeU16(0)
+            out.write(name)
+            out.write(data)
+            // Data descriptor
+            writeU32(0x08074b50L)
+            writeU32(crc32)
+            writeU32(data.size.toLong())
+            writeU32(data.size.toLong())
+            metas += CdMeta(name, crc32, data.size.toLong(), offset)
+        }
+        val cdStart = out.size().toLong()
+        for (m in metas) {
+            writeU32(0x02014b50L)
+            writeU16(20)
+            writeU16(20)
+            writeU16(0x0008)
+            writeU16(0) // STORED
+            writeU16(0)
+            writeU16(0)
+            writeU32(m.crc)
+            writeU32(m.size)
+            writeU32(m.size)
+            writeU16(m.name.size)
+            writeU16(0)
+            writeU16(0)
+            writeU16(0)
+            writeU16(0)
+            writeU32(0)
+            writeU32(m.offset)
+            out.write(m.name)
+        }
+        val cdSize = out.size().toLong() - cdStart
+        writeU32(0x06054b50L)
+        writeU16(0)
+        writeU16(0)
+        writeU16(metas.size)
+        writeU16(metas.size)
+        writeU32(cdSize)
+        writeU32(cdStart)
+        writeU16(0)
+        outFile.writeBytes(out.toByteArray())
+    }
+
+    @Test
     fun etaEstimator_computesWavesAndFormatsCleanly() {
         assertNull(ImportEtaEstimator.estimateRemainingSeconds(0L, 10, 3))
         // 6 remaining chunks, 3 parallel => 2 waves * 10s = 20s

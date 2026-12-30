@@ -95,6 +95,7 @@ dependencies {
     implementation(libs.googleid)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.pdfbox.android)
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.ui.tooling)
 }

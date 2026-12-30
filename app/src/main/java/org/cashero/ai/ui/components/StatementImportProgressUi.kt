@@ -213,6 +213,16 @@ fun StatementImportProgressDialog(
                     )
                 }
 
+                if (job.parseSummary.isNotBlank()) {
+                    Text(
+                        text = job.parseSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = c.textPrimary.copy(alpha = 0.85f),
+                        modifier = Modifier.testTag("statement_import_mode_summary"),
+                    )
+                }
+
                 Text(
                     text = job.statusMessage.ifBlank { "Preparing your statement..." },
                     style = MaterialTheme.typography.bodySmall,

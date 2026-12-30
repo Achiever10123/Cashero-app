@@ -442,6 +442,26 @@ class GeminiAiService {
         return runStatementExtraction(input, defaultCurrency)
     }
 
+    /**
+     * Tier 2 hybrid fallback: sends extracted selectable PDF text instead of page bitmaps.
+     * Typically 3x to 5x faster and lower cost than image-based parsing.
+     */
+    suspend fun parseBankStatementText(
+        pageText: String,
+        defaultCurrency: String,
+        batchLabel: String,
+    ): PdfStatementResult {
+        val input = content {
+            text(
+                statementConversionPrompt(
+                    defaultCurrency,
+                    "Extract every transaction present in the text below ($batchLabel) only.\n\nSTATEMENT TEXT:\n$pageText",
+                )
+            )
+        }
+        return runStatementExtraction(input, defaultCurrency)
+    }
+
     private suspend fun runStatementExtraction(
         input: com.google.firebase.ai.type.Content,
         defaultCurrency: String,

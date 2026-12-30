@@ -22,6 +22,7 @@ import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.FinanceEngine
 import org.cashero.ai.domain.ImportChunkResultPayload
 import org.cashero.ai.domain.MoneyUtils
+import org.cashero.ai.domain.PdfTextStatementParser
 import org.cashero.ai.domain.QueuedCreditRow
 import org.cashero.ai.domain.StatementCreditRow
 import org.cashero.ai.domain.StatementImportLimits
@@ -388,6 +389,122 @@ object PdfStatementParser {
         }
     }
 
+    /**
+     * Parses a non-contiguous list of scanned/image-only PDF pages via rendered bitmaps + AI.
+     */
+    suspend fun parsePdfPagesListFromFile(
+        file: File,
+        jobId: String,
+        chunkIndex: Int,
+        pageIndices: List<Int>,
+        batchLabel: String,
+        defaultCurrency: String,
+        geminiAi: GeminiAiService,
+    ): ImportChunkResultPayload = withContext(Dispatchers.IO) {
+        val bitmaps = pdfRendererMutex.withLock { renderPageIndices(file, pageIndices) }
+        try {
+            if (bitmaps.isEmpty()) {
+                return@withContext ImportChunkResultPayload(
+                    jobId = jobId,
+                    chunkIndex = chunkIndex,
+                    errors = listOf("No readable pages in $batchLabel."),
+                )
+            }
+            val results = parseBitmapsWithAutoSplit(
+                bitmaps = bitmaps,
+                batchLabel = batchLabel,
+                defaultCurrency = defaultCurrency,
+                geminiAi = geminiAi,
+                onProgress = {},
+                splitDepth = 0,
+            )
+            val resolvedCurrency = results.firstOrNull { it.currency.isNotBlank() }?.currency ?: defaultCurrency
+            val debits = results.flatMap { it.debits }
+            val credits = results.flatMap { it.credits }
+            val csvRes = toCsvImportResult(debits, credits, resolvedCurrency, emptyList())
+            ImportChunkResultPayload(
+                jobId = jobId,
+                chunkIndex = chunkIndex,
+                expenses = csvRes.expenses,
+                credits = csvRes.credits.map { QueuedCreditRow.from(it) },
+                uncertainExpenseIds = csvRes.uncertainExpenseIds.toList(),
+                errors = csvRes.errors,
+            )
+        } finally {
+            bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    /**
+     * Tier 2 hybrid fallback: parses extracted plain text with AI and recursively splits
+     * on newline boundaries if MAX_TOKENS is triggered.
+     */
+    suspend fun parseTextChunkWithAutoSplit(
+        text: String,
+        jobId: String,
+        chunkIndex: Int,
+        batchLabel: String,
+        defaultCurrency: String,
+        geminiAi: GeminiAiService,
+    ): ImportChunkResultPayload = withContext(Dispatchers.IO) {
+        val results = parseTextRecursive(
+            text = text,
+            batchLabel = batchLabel,
+            defaultCurrency = defaultCurrency,
+            geminiAi = geminiAi,
+            splitDepth = 0,
+        )
+        val resolvedCurrency = results.firstOrNull { it.currency.isNotBlank() }?.currency ?: defaultCurrency
+        val debits = results.flatMap { it.debits }
+        val credits = results.flatMap { it.credits }
+        val csvRes = toCsvImportResult(debits, credits, resolvedCurrency, emptyList())
+        ImportChunkResultPayload(
+            jobId = jobId,
+            chunkIndex = chunkIndex,
+            expenses = csvRes.expenses,
+            credits = csvRes.credits.map { QueuedCreditRow.from(it) },
+            uncertainExpenseIds = csvRes.uncertainExpenseIds.toList(),
+            errors = csvRes.errors,
+        )
+    }
+
+    private suspend fun parseTextRecursive(
+        text: String,
+        batchLabel: String,
+        defaultCurrency: String,
+        geminiAi: GeminiAiService,
+        splitDepth: Int,
+    ): List<PdfStatementResult> {
+        currentCoroutineContext().ensureActive()
+        if (text.isBlank()) return emptyList()
+        return try {
+            val result = callWithAppCheckRetry {
+                geminiAi.parseBankStatementText(text, defaultCurrency, batchLabel)
+            }
+            listOf(result)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            if (!isMaxTokensError(e) || splitDepth >= 3) throw e
+            val pair = PdfTextStatementParser.splitTextInHalf(text) ?: throw e
+            val first = parseTextRecursive(
+                text = pair.first,
+                batchLabel = "$batchLabel (part 1)",
+                defaultCurrency = defaultCurrency,
+                geminiAi = geminiAi,
+                splitDepth = splitDepth + 1,
+            )
+            val second = parseTextRecursive(
+                text = pair.second,
+                batchLabel = "$batchLabel (part 2)",
+                defaultCurrency = defaultCurrency,
+                geminiAi = geminiAi,
+                splitDepth = splitDepth + 1,
+            )
+            first + second
+        }
+    }
+
     suspend fun parseImageFilesChunk(
         files: List<File>,
         jobId: String,
@@ -455,11 +572,16 @@ object PdfStatementParser {
         }.getOrDefault(0)
     }
 
-    private fun renderPageRange(file: File, startPage: Int, endPageExclusive: Int): List<Bitmap> {
+    private fun renderPageRange(file: File, startPage: Int, endPageExclusive: Int): List<Bitmap> =
+        renderPageIndices(file, (startPage until endPageExclusive).toList())
+
+    private fun renderPageIndices(file: File, pageIndices: List<Int>): List<Bitmap> {
         val out = mutableListOf<Bitmap>()
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             PdfRenderer(pfd).use { renderer ->
-                for (i in startPage until endPageExclusive) {
+                val total = renderer.pageCount
+                for (i in pageIndices) {
+                    if (i < 0 || i >= total) continue
                     renderer.openPage(i).use { page ->
                         val scale = if (page.width > 0) {
                             (RENDER_MAX_WIDTH_PX.toFloat() / page.width.toFloat()).coerceIn(0.6f, 2.0f)
