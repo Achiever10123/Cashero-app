@@ -53,6 +53,37 @@ object AuthService {
         }.onFailure { Log.w(TAG, "clearCredentialState warning", it) }
     }
 
+    suspend fun deleteCurrentAccount(context: Context): AuthErrorInfo? {
+        val user = Firebase.auth.currentUser
+            ?: return AuthErrorInfo(
+                title = "Not signed in",
+                message = "Sign in again to delete your account.",
+                diagnosticDetails = "currentUser was null",
+            )
+        return try {
+            user.delete().await()
+            runCatching {
+                CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthException) {
+            if (e.errorCode == "ERROR_REQUIRES_RECENT_LOGIN") {
+                AuthErrorInfo(
+                    title = "Please sign in again",
+                    message = "For your security, sign out and sign back in before deleting your account.",
+                    diagnosticDetails = "ERROR_REQUIRES_RECENT_LOGIN",
+                )
+            } else {
+                mapEmailAuthError(e, isSignUp = false)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Account deletion failed: ${e::class.java.simpleName}")
+            mapEmailAuthError(e, isSignUp = false)
+        }
+    }
+
     suspend fun signInWithEmail(
         email: String,
         password: String,

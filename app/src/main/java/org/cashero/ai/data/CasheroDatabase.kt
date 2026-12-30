@@ -122,4 +122,5 @@ object RecordCollections {
     const val FUND_TRANSACTIONS = "fund_transactions"
     const val ASSISTANT_MESSAGES = "assistant_messages"
     const val NOTIFICATIONS = "notifications"
+    const val PENDING_SYNC_OPS = "pending_sync_ops"
 }

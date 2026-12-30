@@ -203,6 +203,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "type", "amountMinor", "date", "createdAt", "updatedAt"]
+    },
+    "AssistantMessage": {
+      "title": "AssistantMessage",
+      "description": "A synced Ask AI chat message with optional pending action state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "isUser": { "type": "boolean" },
+        "text": { "type": "string" },
+        "timestamp": { "type": "integer", "description": "Epoch millis." },
+        "pendingActionJson": { "type": "string" },
+        "actionApplied": { "type": "boolean" },
+        "actionDismissed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "isUser", "text", "timestamp", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "A synced in-app notification item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string" },
+        "message": { "type": "string" },
+        "timestamp": { "type": "integer", "description": "Epoch millis." },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "message", "timestamp", "read", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -249,6 +281,14 @@
     "/users/{userId}/funds/{fundId}": {
       "schema": { "$ref": "#/entities/FundTransaction" },
       "description": "User-scoped emergency fund transactions."
+    },
+    "/users/{userId}/assistant_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AssistantMessage" },
+      "description": "User-scoped Ask AI chat history."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "User-scoped in-app notifications."
     }
   }
 }

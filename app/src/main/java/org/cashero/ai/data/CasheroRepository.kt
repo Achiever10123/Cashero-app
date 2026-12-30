@@ -191,9 +191,10 @@ class CasheroRepository(
         )
     }
 
-    suspend fun replaceSyncedWorkspace(data: WorkspaceData) {
+    suspend fun replaceSyncedWorkspace(data: WorkspaceData, includeExtrasFromData: Boolean = false) {
         val localMessages = dao.getRecordsByCollection(safeUserId, RecordCollections.ASSISTANT_MESSAGES, isDemo = false)
         val localNotifs = dao.getRecordsByCollection(safeUserId, RecordCollections.NOTIFICATIONS, isDemo = false)
+        val pendingOps = dao.getRecordsByCollection(safeUserId, RecordCollections.PENDING_SYNC_OPS, isDemo = false)
         dao.clearWorkspace(safeUserId, isDemo = false)
         val entities = buildList {
             data.expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
@@ -207,11 +208,55 @@ class CasheroRepository(
             data.incomeRecords.forEach { add(entity(RecordCollections.INCOME_RECORDS, it.id, false, json.encodeToString(it))) }
             data.projects.forEach { add(entity(RecordCollections.PROJECTS, it.id, false, json.encodeToString(it))) }
             data.fundTransactions.forEach { add(entity(RecordCollections.FUND_TRANSACTIONS, it.id, false, json.encodeToString(it))) }
-            addAll(localMessages)
-            addAll(localNotifs)
+            if (includeExtrasFromData) {
+                // Keep local items and append any remote/guest extras with distinct IDs
+                addAll(localMessages)
+                val existingMsgIds = localMessages.mapTo(HashSet()) { it.recordId }
+                data.assistantMessages
+                    .filter { it.id !in existingMsgIds }
+                    .forEach { add(entity(RecordCollections.ASSISTANT_MESSAGES, it.id, false, json.encodeToString(it))) }
+                addAll(localNotifs)
+                val existingNotifIds = localNotifs.mapTo(HashSet()) { it.recordId }
+                data.notifications
+                    .filter { it.id !in existingNotifIds }
+                    .forEach { add(entity(RecordCollections.NOTIFICATIONS, it.id, false, json.encodeToString(it))) }
+            } else {
+                // Cloud-authoritative extras when present, preserving any local-only messages/notifs
+                val dataMsgIds = data.assistantMessages.mapTo(HashSet()) { it.id }
+                data.assistantMessages.forEach { add(entity(RecordCollections.ASSISTANT_MESSAGES, it.id, false, json.encodeToString(it))) }
+                localMessages.filter { it.recordId !in dataMsgIds }.forEach { add(it) }
+                val dataNotifIds = data.notifications.mapTo(HashSet()) { it.id }
+                data.notifications.forEach { add(entity(RecordCollections.NOTIFICATIONS, it.id, false, json.encodeToString(it))) }
+                localNotifs.filter { it.recordId !in dataNotifIds }.forEach { add(it) }
+            }
+            addAll(pendingOps)
         }
         if (entities.isNotEmpty()) dao.upsertAll(entities)
     }
+
+    suspend fun enqueuePendingSyncOp(op: PendingSyncOp) {
+        if (op.action == PendingSyncOp.ACTION_CLEAR) {
+            // Drop any earlier individual ops for the same collection
+            val existing = getPendingSyncOps().filter { it.collection == op.collection && it.key != op.key }
+            existing.forEach { dao.deleteRecord(safeUserId, RecordCollections.PENDING_SYNC_OPS, it.key, false) }
+        }
+        dao.upsertRecord(entity(RecordCollections.PENDING_SYNC_OPS, op.key, false, json.encodeToString(op)))
+    }
+
+    suspend fun removePendingSyncOp(collection: String, docId: String) {
+        dao.deleteRecord(safeUserId, RecordCollections.PENDING_SYNC_OPS, "$collection|$docId", false)
+    }
+
+    suspend fun getPendingSyncOps(): List<PendingSyncOp> {
+        val raw = dao.getRecordsByCollection(safeUserId, RecordCollections.PENDING_SYNC_OPS, isDemo = false)
+        return decodeList<PendingSyncOp>(raw).sortedBy { it.updatedAt }
+    }
+
+    suspend fun clearPendingSyncOps() {
+        dao.clearCollection(safeUserId, RecordCollections.PENDING_SYNC_OPS, isDemo = false)
+    }
+
+    suspend fun clearWorkspace(isDemo: Boolean) = dao.clearWorkspace(safeUserId, isDemo)
 
     suspend fun clearAllForCurrentUser() = dao.clearAllForUser(safeUserId)
 
@@ -220,5 +265,11 @@ class CasheroRepository(
             dao.getRecordsByCollection(safeUserId, RecordCollections.PAYOUTS, isDemo).isNotEmpty() ||
             dao.getRecordsByCollection(safeUserId, RecordCollections.GOALS, isDemo).isNotEmpty() ||
             dao.getRecordsByCollection(safeUserId, RecordCollections.DEBTS, isDemo).isNotEmpty() ||
-            dao.getRecordsByCollection(safeUserId, RecordCollections.INCOME_RECORDS, isDemo).isNotEmpty()
+            dao.getRecordsByCollection(safeUserId, RecordCollections.RECURRING, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.CLIENTS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.INVOICES, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.INCOME_STREAMS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.INCOME_RECORDS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.PROJECTS, isDemo).isNotEmpty() ||
+            dao.getRecordsByCollection(safeUserId, RecordCollections.FUND_TRANSACTIONS, isDemo).isNotEmpty()
 }

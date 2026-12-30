@@ -123,6 +123,7 @@ import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.PdfExportUtils
 import org.cashero.ai.ui.components.CodexConfirmDialog
+import org.cashero.ai.ui.components.GuestMergePreviewDialog
 import org.cashero.ai.ui.components.LocalFeedback
 import org.cashero.ai.ui.components.LocalPrivacyMode
 import org.cashero.ai.ui.components.MarkdownText
@@ -201,6 +202,9 @@ fun MainAppScaffold(
     val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
     val statementImportLoading by viewModel.statementImportLoading.collectAsStateWithLifecycle()
     val statementImportStatus by viewModel.statementImportStatus.collectAsStateWithLifecycle()
+    val statementImportProgress by viewModel.statementImportProgress.collectAsStateWithLifecycle()
+    val pendingGuestMergePreview by viewModel.pendingGuestMergePreview.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     var launchStatementAfterOnboarding by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeSubDest, state.isAdmin) {
@@ -728,6 +732,9 @@ fun MainAppScaffold(
                                         onSendPasswordResetEmail = {
                                             viewModel.sendCurrentUserPasswordResetEmail()
                                         },
+                                        pendingSyncCount = pendingSyncCount,
+                                        onExportBackupJson = { guardExport { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") } },
+                                        onDeleteAccount = { password -> viewModel.deleteAccountAndData(password) },
                                     )
                                     SubDestination.SETTINGS -> SettingsScreen(
                                         state = state,
@@ -810,6 +817,8 @@ fun MainAppScaffold(
                                             onOpenBudgets = { activeSubDest = SubDestination.BUDGET_ALERTS },
                                             onOpenPayouts = { activeSubDest = SubDestination.PAYOUTS },
                                             onDismissHomeGuide = { viewModel.setHomeGuideDismissed(true) },
+                                            onRequestSignIn = onRequestSignIn,
+                                            onExportBackupJson = { guardExport { shareFile("cashero-backup.json", viewModel.buildBackupJson(), "application/json") } },
                                         )
                                         1 -> HistoryScreen(
                                             state = state,
@@ -1007,7 +1016,23 @@ fun MainAppScaffold(
         )
     }
 
+    pendingGuestMergePreview?.let { preview ->
+        GuestMergePreviewDialog(
+            preview = preview,
+            onMerge = { currencyChoice, budgetChoice ->
+                viewModel.confirmGuestMerge(currencyChoice, budgetChoice)
+            },
+            onSkipForNow = { viewModel.deferGuestMerge() },
+            onDiscardGuestData = { viewModel.discardGuestData() },
+        )
+    }
+
     if (statementImportLoading) {
+        val progress = statementImportProgress
+        val hasDeterminateProgress = progress.totalPages > 0
+        val fraction = if (hasDeterminateProgress) {
+            (progress.currentPage.toFloat() / progress.totalPages.toFloat()).coerceIn(0f, 1f)
+        } else 0f
         AlertDialog(
             onDismissRequest = {},
             containerColor = CasheroTheme.colors.card,
@@ -1020,15 +1045,30 @@ fun MainAppScaffold(
                 )
             },
             text = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.5.dp,
-                        color = CasheroTheme.colors.accent,
-                    )
+                    if (hasDeterminateProgress) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            color = CasheroTheme.colors.accent,
+                            trackColor = CasheroTheme.colors.cardAlt,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                        )
+                        Text(
+                            text = "Page ${progress.currentPage} of ${progress.totalPages} · ${progress.foundTransactions} found",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CasheroTheme.colors.accent,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = CasheroTheme.colors.accent,
+                            trackColor = CasheroTheme.colors.cardAlt,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                        )
+                    }
                     Text(
                         text = statementImportStatus.ifBlank { "Converting PDF statement to structured JSON with AI..." },
                         style = MaterialTheme.typography.bodyMedium,
@@ -1036,7 +1076,28 @@ fun MainAppScaffold(
                     )
                 }
             },
-            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.cancelPdfImport(keepPartial = false) },
+                    modifier = Modifier.testTag("pdf_import_cancel_btn"),
+                ) {
+                    Text("Cancel", color = CasheroTheme.colors.textSecondary)
+                }
+            },
+            confirmButton = {
+                if (progress.foundTransactions > 0) {
+                    TextButton(
+                        onClick = { viewModel.cancelPdfImport(keepPartial = true) },
+                        modifier = Modifier.testTag("pdf_import_review_partial_btn"),
+                    ) {
+                        Text(
+                            "Stop & review (${progress.foundTransactions})",
+                            color = CasheroTheme.colors.accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            },
         )
     }
 

@@ -344,3 +344,138 @@ test("Profile avatar rules enforce ownership, MIME type, size bounds, and immuta
   );
 });
 
+test("Assistant messages and notifications enforce ownership, schema, and immutability", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = new Date(Date.now() - 5000);
+  const nowMs = Date.now() - 5000;
+
+  // Unauthenticated denied
+  await assertFails(
+    unauth.collection("users").doc(ALICE_UID).collection("assistant_messages").get()
+  );
+  await assertFails(
+    unauth.collection("users").doc(ALICE_UID).collection("notifications").get()
+  );
+
+  // Owner create assistant message succeeds (with optional fields)
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_1").set({
+      userId: ALICE_UID,
+      isUser: false,
+      text: "Here is your spending summary.",
+      timestamp: nowMs,
+      pendingActionJson: '{"type":"set_budget"}',
+      actionApplied: false,
+      actionDismissed: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner list & partial update succeed
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("assistant_messages").get()
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_1").update({
+      actionApplied: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Ghost field rejected on assistant message
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_2").set({
+      userId: ALICE_UID,
+      isUser: true,
+      text: "Hello",
+      timestamp: nowMs,
+      ghostField: "bad",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Immutable createdAt and userId rejected
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_1").update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_1").update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user access denied
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_1").get()
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_1").delete()
+  );
+
+  // Owner create notification succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_1").set({
+      userId: ALICE_UID,
+      type: "budget_alert",
+      message: "Food budget reached 90%.",
+      timestamp: nowMs,
+      read: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid type / ghost field rejected
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_bad").set({
+      userId: ALICE_UID,
+      type: "budget_alert",
+      message: "Bad read flag",
+      timestamp: nowMs,
+      read: "yes",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_ghost").set({
+      userId: ALICE_UID,
+      type: "budget_alert",
+      message: "Ghost",
+      timestamp: nowMs,
+      read: false,
+      extra: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner partial update and cross-user deny on notifications
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_1").update({
+      read: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_1").get()
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("assistant_messages").doc("msg_1").delete()
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_1").delete()
+  );
+});
+
+

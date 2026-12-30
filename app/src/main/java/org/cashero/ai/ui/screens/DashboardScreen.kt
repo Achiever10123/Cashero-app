@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.cashero.ai.data.financialRecordCount
 import org.cashero.ai.domain.BudgetPaceStatus
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.FinanceEngine
@@ -95,6 +96,8 @@ fun DashboardScreen(
     onOpenBudgets: () -> Unit = {},
     onOpenPayouts: () -> Unit = {},
     onDismissHomeGuide: () -> Unit = {},
+    onRequestSignIn: () -> Unit = {},
+    onExportBackupJson: () -> Unit = {},
 ) {
     val currency = state.settings.currency
     val hidden = LocalPrivacyMode.current
@@ -136,6 +139,8 @@ fun DashboardScreen(
     var showQuoteCard by remember { mutableStateOf(false) }
     var guideSnoozedThisSession by remember { mutableStateOf(false) }
     var manualGuideOpen by remember { mutableStateOf(false) }
+    var guestBannerDismissed by remember { mutableStateOf(false) }
+    val guestLocalCount = remember(state.workspace) { state.workspace.financialRecordCount() }
 
     val shouldShowGuideModal = manualGuideOpen ||
         (!hasAnyWorkspaceRecords && !state.settings.homeGuideDismissed && !guideSnoozedThisSession)
@@ -308,6 +313,52 @@ fun DashboardScreen(
                     }
                 }
                 CodexTag(text = currency)
+            }
+        }
+
+        if (state.isGuest && guestLocalCount > 0 && !guestBannerDismissed) {
+            item(key = "guest_backup_prompt") {
+                CodexGroupedCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "$guestLocalCount local item${if (guestLocalCount == 1) "" else "s"} not backed up",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = CasheroTheme.colors.textPrimary,
+                            )
+                            Text(
+                                text = "Sign in to sync across devices (your guest data merges safely) or export a backup.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CasheroTheme.colors.textSecondary,
+                            )
+                        }
+                        IconButton(onClick = { guestBannerDismissed = true }) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Dismiss backup reminder",
+                                tint = CasheroTheme.colors.textMuted,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CodexPrimaryButton(
+                            text = "Sign in to sync",
+                            onClick = onRequestSignIn,
+                            modifier = Modifier.weight(1f).testTag("home_guest_signin_btn"),
+                        )
+                        CodexSoftButton(
+                            text = "Export JSON",
+                            onClick = onExportBackupJson,
+                            modifier = Modifier.weight(0.9f).testTag("home_guest_export_btn"),
+                        )
+                    }
+                }
             }
         }
 

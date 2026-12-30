@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.cashero.ai.data.AuthErrorInfo
+import org.cashero.ai.data.financialRecordCount
 import org.cashero.ai.ui.CasheroUiState
 import org.cashero.ai.ui.components.BiometricCapability
 import org.cashero.ai.ui.components.BiometricHelper
@@ -86,6 +87,9 @@ fun ProfileSettingsScreen(
     onRemoveCustomAvatar: () -> Unit,
     onChangePassword: suspend (current: String, next: String, confirm: String) -> AuthErrorInfo?,
     onSendPasswordResetEmail: suspend () -> AuthErrorInfo? = { null },
+    pendingSyncCount: Int = 0,
+    onExportBackupJson: () -> Unit = {},
+    onDeleteAccount: suspend (password: String?) -> AuthErrorInfo? = { null },
 ) {
     val c = CasheroTheme.colors
     val context = LocalContext.current
@@ -94,7 +98,9 @@ fun ProfileSettingsScreen(
 
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var biometricTestStatus by remember { mutableStateOf<String?>(null) }
+    val guestRecordCount = remember(state.workspace) { state.workspace.financialRecordCount() }
 
     val biometricCapability = remember(context) { BiometricHelper.checkCapability(context) }
 
@@ -194,6 +200,13 @@ fun ProfileSettingsScreen(
                     CodexLineRow(
                         icon = Icons.Rounded.CloudSync,
                         title = "Sync status",
+                        subtitle = when {
+                            state.isGuest && guestRecordCount > 0 ->
+                                "$guestRecordCount local item${if (guestRecordCount == 1) "" else "s"} not backed up yet"
+                            !state.isGuest && pendingSyncCount > 0 ->
+                                "$pendingSyncCount change${if (pendingSyncCount == 1) "" else "s"} queued to retry automatically when online"
+                            else -> null
+                        },
                         trailingText = state.syncStatus,
                         trailingColor = if (state.syncStatus.startsWith("Sync error") || state.syncStatus.startsWith("Sync failed")) c.red else c.accent,
                         badgeTone = CodexBadgeTone.MINT,
@@ -205,6 +218,13 @@ fun ProfileSettingsScreen(
                         onClick = onRequestSignIn,
                         modifier = Modifier.testTag("settings_sign_in_btn"),
                     )
+                    if (guestRecordCount > 0) {
+                        CodexSoftButton(
+                            text = "Export backup (JSON)",
+                            onClick = onExportBackupJson,
+                            modifier = Modifier.testTag("guest_export_backup_btn"),
+                        )
+                    }
                 } else {
                     CodexPrimaryButton(
                         text = if (state.isSyncing) "Syncing..." else "Sync now",
@@ -351,6 +371,31 @@ fun ProfileSettingsScreen(
                         onClick = { showPinSetupDialog = true },
                         modifier = Modifier.testTag("btn_change_pin"),
                     )
+                }
+            }
+        }
+
+        if (!state.isGuest) {
+            item(key = "profile_danger_zone") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Danger zone",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.red,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    CodexGroupedCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                        CodexLineRow(
+                            icon = Icons.Rounded.DeleteOutline,
+                            title = "Delete account & data",
+                            subtitle = "Permanently deletes your cloud records, profile, and login",
+                            badgeTone = CodexBadgeTone.PEACH,
+                            showChevron = true,
+                            onClick = { showDeleteAccountDialog = true },
+                            modifier = Modifier.testTag("settings_delete_account_btn"),
+                        )
+                    }
                 }
             }
         }
@@ -544,6 +589,85 @@ fun ProfileSettingsScreen(
                 TextButton(
                     enabled = !isSubmitting,
                     onClick = { showChangePasswordDialog = false },
+                ) {
+                    Text("Cancel", color = c.textSecondary)
+                }
+            },
+        )
+    }
+
+    if (showDeleteAccountDialog && !state.isGuest) {
+        var confirmText by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+        var isDeleting by remember { mutableStateOf(false) }
+        var errorText by remember { mutableStateOf<String?>(null) }
+        val readyToDelete = confirmText.trim().equals("DELETE", ignoreCase = true) &&
+            (!state.isEmailPasswordUser || password.isNotBlank())
+
+        AlertDialog(
+            onDismissRequest = { if (!isDeleting) showDeleteAccountDialog = false },
+            containerColor = c.card,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Delete account permanently?", fontWeight = FontWeight.Bold, color = c.red) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "This permanently removes all your cloud transactions, budgets, invoices, AI chat history, alerts, profile photo, and your login account. This cannot be undone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                    if (state.isEmailPasswordUser) {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it; errorText = null },
+                            label = { Text("Current password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth().testTag("delete_account_password_input"),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = confirmText,
+                        onValueChange = { confirmText = it; errorText = null },
+                        label = { Text("Type DELETE to confirm") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("delete_account_confirm_input"),
+                    )
+                    errorText?.let { msg ->
+                        CodexHintBox(text = msg, isWarning = true)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = readyToDelete && !isDeleting,
+                    onClick = {
+                        isDeleting = true
+                        errorText = null
+                        scope.launch {
+                            val err = onDeleteAccount(password.takeIf { state.isEmailPasswordUser })
+                            isDeleting = false
+                            if (err == null) {
+                                showDeleteAccountDialog = false
+                            } else {
+                                errorText = err.message
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("delete_account_submit_btn"),
+                ) {
+                    Text(
+                        if (isDeleting) "Deleting..." else "Delete permanently",
+                        color = if (readyToDelete && !isDeleting) c.red else c.textMuted,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = { showDeleteAccountDialog = false },
                 ) {
                     Text("Cancel", color = c.textSecondary)
                 }

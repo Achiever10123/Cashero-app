@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.util.Log
 import org.cashero.ai.data.AdminRepository
@@ -36,16 +38,30 @@ import org.cashero.ai.data.CloudSyncRepository
 import org.cashero.ai.data.FeedbackEffect
 import org.cashero.ai.data.FeedbackEngine
 import org.cashero.ai.data.FeedbackSubmission
+import org.cashero.ai.data.GUEST_USER_ID
 import org.cashero.ai.data.GeminiAiService
+import org.cashero.ai.data.MergePreferenceChoice
 import org.cashero.ai.data.NotificationHelper
+import org.cashero.ai.data.PdfImportProgress
 import org.cashero.ai.data.PdfStatementParser
+import org.cashero.ai.data.PendingGuestMergePreview
+import org.cashero.ai.data.PendingSyncOp
 import org.cashero.ai.data.PreferencesRepository
 import org.cashero.ai.data.QuoteService
 import org.cashero.ai.data.ReceiptScanResult
+import org.cashero.ai.data.RecordCollections
+import org.cashero.ai.data.RemoteProfileSettings
 import org.cashero.ai.data.UpdateCheckResult
 import org.cashero.ai.data.UpdateDownloadState
 import org.cashero.ai.data.activeAppCheckModeLabel
+import org.cashero.ai.data.applyPendingOpsToRemote
+import org.cashero.ai.data.buildGuestMergePreview
 import org.cashero.ai.data.forceRefreshAppCheckToken
+import org.cashero.ai.data.hasAnyFinancialData
+import org.cashero.ai.data.hasAnyUserData
+import org.cashero.ai.data.mergeSettingsOnSignIn
+import org.cashero.ai.data.mergeWorkspaces
+import org.cashero.ai.work.SyncRetryWorker
 import org.cashero.ai.widget.CasheroSummaryWidget
 import org.cashero.ai.domain.AppNotification
 import org.cashero.ai.domain.AssistantMessage
@@ -141,6 +157,7 @@ class CasheroViewModel(
 ) : ViewModel() {
 
     private val repository: CasheroRepository = baseRepository.forUser(userId)
+    private val guestRepository: CasheroRepository = baseRepository.forUser(GUEST_USER_ID)
     private val isAdmin: Boolean = !isGuest && AdminRepository.isAdminEmail(userEmail)
     private val adminRepository = AdminRepository(appContext)
 
@@ -190,6 +207,12 @@ class CasheroViewModel(
     val statementImportLoading: StateFlow<Boolean> = _statementImportLoading
     private val _statementImportStatus = MutableStateFlow("")
     val statementImportStatus: StateFlow<String> = _statementImportStatus
+    private val _statementImportProgress = MutableStateFlow(PdfImportProgress(""))
+    val statementImportProgress: StateFlow<PdfImportProgress> = _statementImportProgress
+    private val _pendingGuestMergePreview = MutableStateFlow<PendingGuestMergePreview?>(null)
+    val pendingGuestMergePreview: StateFlow<PendingGuestMergePreview?> = _pendingGuestMergePreview
+    private val _pendingSyncCount = MutableStateFlow(0)
+    val pendingSyncCount: StateFlow<Int> = _pendingSyncCount
     private val recurringLogInFlight = mutableSetOf<String>()
 
     private var lastAlertedPeriodKey: String = ""
@@ -198,7 +221,11 @@ class CasheroViewModel(
     private var syncJob: Job? = null
     private var adminJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var pdfImportJob: Job? = null
+    private var partialPdfResult: CsvImportResult? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var initialSyncHandled = false
+    private var pendingGuestMerge: WorkspaceData? = null
     private var autoUpdateChecked = false
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -251,11 +278,32 @@ class CasheroViewModel(
         }
         refreshDailyQuote()
         if (!isGuest) {
+            registerNetworkMonitor()
+            viewModelScope.launch {
+                _pendingSyncCount.value = repository.getPendingSyncOps().size
+            }
             startCloudSync()
             trackEvent("app_open", screen = "dashboard")
             if (isAdmin) {
                 refreshAdminData()
             }
+        }
+    }
+
+    private fun registerNetworkMonitor() {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                viewModelScope.launch {
+                    if (repository.getPendingSyncOps().isNotEmpty()) {
+                        flushPendingSyncQueue()
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
         }
     }
 
@@ -266,64 +314,85 @@ class CasheroViewModel(
             _syncStatus.value = "Syncing..."
             try {
                 cloudSync.observeAll(userId).collect { snapshot ->
+                    val remoteWorkspace = snapshot.toWorkspaceData()
+                    val pendingOps = repository.getPendingSyncOps()
+                    _pendingSyncCount.value = pendingOps.size
                     if (!initialSyncHandled) {
                         initialSyncHandled = true
+                        val guestWorkspace = guestRepository.observeWorkspace(isDemo = false).first()
+                        if (guestWorkspace.hasAnyFinancialData()) {
+                            // Keep cloud account visible immediately while user chooses how to merge guest data
+                            if (!snapshot.isEmpty) {
+                                val localAcc = repository.observeWorkspace(isDemo = false).first()
+                                val reconciled = applyPendingOpsToRemote(remoteWorkspace, localAcc, pendingOps)
+                                repository.replaceSyncedWorkspace(reconciled, includeExtrasFromData = false)
+                            }
+                            val localAccForPreview = repository.observeWorkspace(isDemo = false).first()
+                            val localSettings = preferences.settings.first()
+                            val hasGuestAvatar = AvatarManager.hasAvatar(appContext, GUEST_USER_ID) &&
+                                !AvatarManager.hasAvatar(appContext, userId)
+                            _pendingGuestMergePreview.value = buildGuestMergePreview(
+                                remoteSnapshot = snapshot,
+                                guestWorkspace = guestWorkspace,
+                                localSettings = localSettings,
+                                hasGuestAvatar = hasGuestAvatar,
+                                localAccountWorkspace = localAccForPreview,
+                            )
+                            _syncStatus.value = "Review guest merge"
+                            return@collect
+                        } else if (guestWorkspace.hasAnyUserData()) {
+                            // Only messages/notifications in guest mode — carry over seamlessly
+                            val baseWorkspace = if (snapshot.isEmpty) {
+                                repository.observeWorkspace(isDemo = false).first()
+                            } else {
+                                remoteWorkspace
+                            }
+                            val mergeResult = mergeWorkspaces(remote = baseWorkspace, guest = guestWorkspace, useContentDedup = true)
+                            repository.replaceSyncedWorkspace(mergeResult.merged, includeExtrasFromData = true)
+                            val res = cloudSync.uploadWorkspaceDelta(mergeResult.toUpload, settingsToUpload = null)
+                            if (res.isSuccess) {
+                                guestRepository.clearWorkspace(isDemo = false)
+                                _syncStatus.value = "Synced live"
+                                emitMessage("Carried over your guest activity to your account.")
+                            } else {
+                                SyncRetryWorker.enqueue(appContext)
+                                _syncStatus.value = "Sync pending: guest data kept safely on device"
+                            }
+                            return@collect
+                        }
+                        if (pendingOps.isNotEmpty()) {
+                            flushPendingSyncQueue()
+                        }
                         if (snapshot.isEmpty && repository.hasAnyRecords(isDemo = false)) {
                             val localWorkspace = repository.observeWorkspace(isDemo = false).first()
                             val localSettings = preferences.settings.first()
                             val res = cloudSync.uploadLocalWorkspace(localWorkspace, localSettings)
-                            _syncStatus.value = if (res.isSuccess) "Synced to cloud" else "Sync failed: ${res.exceptionOrNull()?.message.orEmpty()}"
+                            _syncStatus.value = if (res.isSuccess) "Synced live" else "Sync failed: ${res.exceptionOrNull()?.message.orEmpty()}"
                             return@collect
                         }
                     }
-                    if (!snapshot.isEmpty) {
-                        val mergedWorkspace = WorkspaceData(
-                            expenses = snapshot.expenses,
-                            payouts = snapshot.payouts,
-                            goals = snapshot.goals,
-                            debts = snapshot.debts,
-                            recurring = snapshot.recurring,
-                            clients = snapshot.clients,
-                            invoices = snapshot.invoices,
-                            incomeStreams = snapshot.streams,
-                            incomeRecords = snapshot.income,
-                            projects = snapshot.projects,
-                            fundTransactions = snapshot.funds,
-                        )
-                        repository.replaceSyncedWorkspace(mergedWorkspace)
-                        snapshot.settings?.let { remote ->
-                            val current = preferences.settings.first()
-                            if (current.currency != remote.currency ||
-                                current.profile != remote.profile ||
-                                current.monthlyBudgetMinor != remote.monthlyBudgetMinor ||
-                                current.categoryBudgets != remote.categoryBudgets ||
-                                current.taxReserveRate != remote.taxReserveRate ||
-                                current.taxPaidMinor != remote.taxPaidMinor ||
-                                current.includeExpectedTaxIncome != remote.includeExpectedTaxIncome ||
-                                current.emergencyFundMonthlyTargetMinor != remote.emergencyFundMonthlyTargetMinor ||
-                                current.businessName != remote.businessName ||
-                                current.businessEmail != remote.businessEmail ||
-                                current.businessAddress != remote.businessAddress ||
-                                current.paymentDetails != remote.paymentDetails
-                            ) {
-                                preferences.restoreFinancialSettings(
-                                    currency = remote.currency,
-                                    profile = remote.profile,
-                                    monthlyBudgetMinor = remote.monthlyBudgetMinor,
-                                    taxReserveRate = remote.taxReserveRate,
-                                    taxPaidMinor = remote.taxPaidMinor,
-                                    includeExpectedTaxIncome = remote.includeExpectedTaxIncome,
-                                    emergencyFundMonthlyTargetMinor = remote.emergencyFundMonthlyTargetMinor,
-                                    categoryBudgets = remote.categoryBudgets,
-                                    businessName = remote.businessName,
-                                    businessEmail = remote.businessEmail,
-                                    businessAddress = remote.businessAddress,
-                                    paymentDetails = remote.paymentDetails,
-                                )
+                    if (!snapshot.isEmpty || pendingGuestMerge != null || pendingOps.isNotEmpty()) {
+                        val localNow = repository.observeWorkspace(isDemo = false).first()
+                        val reconciled = applyPendingOpsToRemote(remoteWorkspace, localNow, pendingOps)
+                        val pending = pendingGuestMerge
+                        val mergedWorkspace = if (pending != null) {
+                            mergeWorkspaces(remote = reconciled, guest = pending, useContentDedup = false).merged
+                        } else {
+                            reconciled
+                        }
+                        repository.replaceSyncedWorkspace(mergedWorkspace, includeExtrasFromData = false)
+                        if (pending == null && _pendingGuestMergePreview.value == null && pendingOps.none { it.collection == "settings" }) {
+                            snapshot.settings?.let { remote ->
+                                applyRemoteSettingsIfDifferent(remote)
                             }
                         }
                     }
-                    _syncStatus.value = "Synced live"
+                    _syncStatus.value = when {
+                        _pendingGuestMergePreview.value != null -> "Review guest merge"
+                        pendingGuestMerge != null -> "Sync pending: guest data kept safely on device"
+                        pendingOps.isNotEmpty() -> "${pendingOps.size} pending offline"
+                        else -> "Synced live"
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -333,35 +402,234 @@ class CasheroViewModel(
         }
     }
 
+    fun confirmGuestMerge(
+        currencyChoice: MergePreferenceChoice = MergePreferenceChoice.PREFER_ACCOUNT,
+        budgetChoice: MergePreferenceChoice = MergePreferenceChoice.PREFER_ACCOUNT,
+    ) {
+        val preview = _pendingGuestMergePreview.value ?: return
+        _pendingGuestMergePreview.value = null
+        viewModelScope.launch {
+            _syncStatus.value = "Merging guest data..."
+            val snapshot = preview.remoteSnapshot
+            val localAccountWorkspace = repository.observeWorkspace(isDemo = false).first()
+            val baseWorkspace = if (snapshot.isEmpty) localAccountWorkspace else snapshot.toWorkspaceData()
+            val mergeResult = mergeWorkspaces(
+                remote = baseWorkspace,
+                guest = preview.guestWorkspace,
+                useContentDedup = true,
+            )
+            val settingsMerge = mergeSettingsOnSignIn(
+                remote = snapshot.settings,
+                local = preview.localSettings,
+                currencyChoice = currencyChoice,
+                budgetChoice = budgetChoice,
+            )
+
+            repository.replaceSyncedWorkspace(mergeResult.merged, includeExtrasFromData = true)
+            applyRemoteSettingsIfDifferent(settingsMerge.merged)
+
+            // Carry over guest profile photo if this account doesn't have one yet
+            var copiedAvatarBase64: String? = null
+            if (preview.hasGuestAvatar) {
+                val copied = AvatarManager.copyAvatarIfMissing(appContext, GUEST_USER_ID, userId)
+                if (copied != null) {
+                    _avatarBitmap.value = copied
+                    copiedAvatarBase64 = AvatarManager.encodeBitmapToBase64(copied)
+                }
+            }
+
+            val workspaceToUpload = if (snapshot.isEmpty) mergeResult.merged else mergeResult.toUpload
+            pendingGuestMerge = workspaceToUpload.takeIf { it.hasAnyFinancialData() }
+            val settingsToUpload = settingsMerge.merged.takeIf {
+                snapshot.settings == null || settingsMerge.changedFromRemote
+            }
+            val res = if (workspaceToUpload.hasAnyUserData() || settingsToUpload != null) {
+                cloudSync.uploadWorkspaceDelta(
+                    workspace = workspaceToUpload,
+                    settingsToUpload = settingsToUpload,
+                )
+            } else {
+                Result.success(Unit)
+            }
+            if (copiedAvatarBase64 != null) {
+                cloudSync.pushAvatar(copiedAvatarBase64)
+            }
+            if (res.isSuccess) {
+                pendingGuestMerge = null
+                guestRepository.clearWorkspace(isDemo = false)
+                if (preview.hasGuestAvatar) AvatarManager.deleteAvatar(appContext, GUEST_USER_ID)
+                _syncStatus.value = "Synced live"
+                val count = mergeResult.mergedFinancialCount
+                val skipped = mergeResult.skippedDuplicateCount
+                val label = if (count == 1) "item" else "items"
+                val suffix = if (skipped > 0) " ($skipped duplicate${if (skipped == 1) "" else "s"} skipped)" else ""
+                emitMessage("Merged $count guest $label into your account$suffix.")
+            } else {
+                SyncRetryWorker.enqueue(appContext)
+                _syncStatus.value = "Sync pending: guest data kept safely on device"
+                emitMessage("Merged locally. Will sync to your account when you're back online.")
+            }
+        }
+    }
+
+    fun deferGuestMerge() {
+        _pendingGuestMergePreview.value = null
+        _syncStatus.value = "Guest merge deferred"
+        emitMessage("Guest data kept safely on device. Tap Sync Now when ready to merge.")
+    }
+
+    fun discardGuestData() {
+        _pendingGuestMergePreview.value = null
+        viewModelScope.launch {
+            guestRepository.clearWorkspace(isDemo = false)
+            AvatarManager.deleteAvatar(appContext, GUEST_USER_ID)
+            _syncStatus.value = "Synced live"
+            emitMessage("Local guest data discarded.")
+        }
+    }
+
+    suspend fun flushPendingSyncQueue() {
+        if (isGuest) return
+        val pendingOps = repository.getPendingSyncOps()
+        _pendingSyncCount.value = pendingOps.size
+        if (pendingOps.isEmpty()) return
+        val localWorkspace = repository.observeWorkspace(isDemo = false).first()
+        val localSettings = preferences.settings.first()
+        var failed = 0
+        for (op in pendingOps) {
+            val res = cloudSync.executePendingOp(op, localWorkspace, localSettings)
+            if (res.isSuccess) {
+                repository.removePendingSyncOp(op.collection, op.docId)
+            } else {
+                failed++
+            }
+        }
+        val remaining = repository.getPendingSyncOps().size
+        _pendingSyncCount.value = remaining
+        if (failed > 0) {
+            SyncRetryWorker.enqueue(appContext)
+            _syncStatus.value = "$remaining pending offline"
+        } else {
+            _syncStatus.value = "Synced live"
+        }
+    }
+
+    suspend fun deleteAccountAndData(password: String?): AuthErrorInfo? {
+        if (isGuest) {
+            return AuthErrorInfo("Guest mode", "You are not signed in to a cloud account.", "Guest user")
+        }
+        if (isEmailPasswordUser) {
+            val reauthErr = AuthService.reauthenticateEmailPassword(password.orEmpty())
+            if (reauthErr != null) return reauthErr
+        }
+        val wipeRes = cloudSync.deleteAllUserData(userId)
+        if (wipeRes.isFailure) {
+            return AuthErrorInfo(
+                title = "Could not delete cloud data",
+                message = wipeRes.exceptionOrNull()?.message ?: "Check your connection and try again.",
+                diagnosticDetails = wipeRes.exceptionOrNull()?.javaClass?.simpleName ?: "FirestoreDeleteFailed",
+            )
+        }
+        val authErr = AuthService.deleteCurrentAccount(appContext)
+        if (authErr != null) return authErr
+
+        repository.clearAllForCurrentUser()
+        AvatarManager.deleteAvatar(appContext, userId)
+        preferences.setGuestMode(false)
+        return null
+    }
+
+    private suspend fun applyRemoteSettingsIfDifferent(remote: RemoteProfileSettings) {
+        val current = preferences.settings.first()
+        if (current.currency != remote.currency ||
+            current.profile != remote.profile ||
+            current.monthlyBudgetMinor != remote.monthlyBudgetMinor ||
+            current.categoryBudgets != remote.categoryBudgets ||
+            current.taxReserveRate != remote.taxReserveRate ||
+            current.taxPaidMinor != remote.taxPaidMinor ||
+            current.includeExpectedTaxIncome != remote.includeExpectedTaxIncome ||
+            current.emergencyFundMonthlyTargetMinor != remote.emergencyFundMonthlyTargetMinor ||
+            current.businessName != remote.businessName ||
+            current.businessEmail != remote.businessEmail ||
+            current.businessAddress != remote.businessAddress ||
+            current.paymentDetails != remote.paymentDetails
+        ) {
+            preferences.restoreFinancialSettings(
+                currency = remote.currency,
+                profile = remote.profile,
+                monthlyBudgetMinor = remote.monthlyBudgetMinor,
+                taxReserveRate = remote.taxReserveRate,
+                taxPaidMinor = remote.taxPaidMinor,
+                includeExpectedTaxIncome = remote.includeExpectedTaxIncome,
+                emergencyFundMonthlyTargetMinor = remote.emergencyFundMonthlyTargetMinor,
+                categoryBudgets = remote.categoryBudgets,
+                businessName = remote.businessName,
+                businessEmail = remote.businessEmail,
+                businessAddress = remote.businessAddress,
+                paymentDetails = remote.paymentDetails,
+            )
+        }
+    }
+
     fun syncNow() {
         if (isGuest || _isSyncing.value) return
         viewModelScope.launch {
             _isSyncing.value = true
             _syncStatus.value = "Syncing..."
-            val localWorkspace = repository.observeWorkspace(isDemo = false).first()
+            val localAccountWorkspace = repository.observeWorkspace(isDemo = false).first()
+            val guestWorkspace = guestRepository.observeWorkspace(isDemo = false).first()
+            val hasPendingGuestData = guestWorkspace.hasAnyUserData()
+            val workspaceToSync = if (hasPendingGuestData) {
+                mergeWorkspaces(remote = localAccountWorkspace, guest = guestWorkspace).merged.also { merged ->
+                    repository.replaceSyncedWorkspace(merged, includeExtrasFromData = true)
+                }
+            } else {
+                localAccountWorkspace
+            }
             val localSettings = preferences.settings.first()
-            val res = cloudSync.uploadLocalWorkspace(localWorkspace, localSettings)
+            val res = cloudSync.uploadLocalWorkspace(workspaceToSync, localSettings)
             _isSyncing.value = false
             if (res.isSuccess) {
+                repository.clearPendingSyncOps()
+                _pendingSyncCount.value = 0
+                if (hasPendingGuestData) {
+                    pendingGuestMerge = null
+                    guestRepository.clearWorkspace(isDemo = false)
+                }
                 _syncStatus.value = "Synced live"
-                emitMessage("Cloud sync complete.")
+                emitMessage(if (hasPendingGuestData) "Guest data merged and synced." else "Cloud sync complete.")
             } else {
                 val msg = res.exceptionOrNull()?.message ?: "Unknown sync error"
-                _syncStatus.value = "Sync error: $msg"
+                _syncStatus.value = if (hasPendingGuestData) {
+                    "Sync pending: guest data kept safely on device"
+                } else {
+                    "Sync error: $msg"
+                }
                 emitMessage("Sync failed: $msg")
             }
         }
     }
 
-    private fun mirrorToCloud(demo: Boolean, op: suspend () -> Result<Unit>) {
+    private fun mirrorToCloud(
+        demo: Boolean,
+        pendingOp: PendingSyncOp? = null,
+        op: suspend () -> Result<Unit>,
+    ) {
         if (demo || isGuest) return
         viewModelScope.launch {
             val res = op()
             if (res.isSuccess) {
-                _syncStatus.value = "Synced live"
+                pendingOp?.let { repository.removePendingSyncOp(it.collection, it.docId) }
+                val remaining = repository.getPendingSyncOps().size
+                _pendingSyncCount.value = remaining
+                _syncStatus.value = if (remaining > 0) "$remaining pending offline" else "Synced live"
             } else {
+                pendingOp?.let { repository.enqueuePendingSyncOp(it) }
+                val remaining = repository.getPendingSyncOps().size
+                _pendingSyncCount.value = remaining
+                SyncRetryWorker.enqueue(appContext)
                 val msg = res.exceptionOrNull()?.message ?: "Cloud update failed"
-                _syncStatus.value = "Sync error: $msg"
+                _syncStatus.value = if (remaining > 0) "$remaining pending offline" else "Sync error: $msg"
             }
         }
     }
@@ -370,7 +638,18 @@ class CasheroViewModel(
         if (isDemo() || isGuest) return
         val latest = preferences.settings.first()
         val res = cloudSync.pushSettings(latest)
-        _syncStatus.value = if (res.isSuccess) "Synced live" else "Sync error: ${res.exceptionOrNull()?.message ?: "Failed"}"
+        if (res.isSuccess) {
+            repository.removePendingSyncOp("settings", "settings")
+            val remaining = repository.getPendingSyncOps().size
+            _pendingSyncCount.value = remaining
+            _syncStatus.value = if (remaining > 0) "$remaining pending offline" else "Synced live"
+        } else {
+            repository.enqueuePendingSyncOp(PendingSyncOp("settings", "settings", PendingSyncOp.ACTION_UPSERT))
+            val remaining = repository.getPendingSyncOps().size
+            _pendingSyncCount.value = remaining
+            SyncRetryWorker.enqueue(appContext)
+            _syncStatus.value = "$remaining pending offline"
+        }
     }
 
     fun trackEvent(eventName: String, screen: String = "", detail: String = "") {
@@ -1202,10 +1481,11 @@ class CasheroViewModel(
             val unusual = FinanceEngine.getUnusualTransaction(prevExpenses, expense)
             if (unusual != null) {
                 val msg = "Unusually large ${expense.category} expense: ${MoneyUtils.formatMinor(expense.amountMinor, curr)} is >3× your recent typical amount (${MoneyUtils.formatMinor(unusual.typicalAmountMinor, curr)})."
-                repository.saveNotification(
-                    AppNotification(id = FinanceEngine.newId(), type = "suspicious", message = msg),
-                    demo
-                )
+                val notif = AppNotification(id = FinanceEngine.newId(), type = "suspicious", message = msg)
+                repository.saveNotification(notif, demo)
+                mirrorToCloud(demo, PendingSyncOp(RecordCollections.NOTIFICATIONS, notif.id, PendingSyncOp.ACTION_UPSERT)) {
+                    cloudSync.pushNotification(notif)
+                }
                 if (uiState.value.settings.notificationsEnabled && uiState.value.settings.notifyUnusualSpending) {
                     NotificationHelper.postNotification(
                         context = appContext,
@@ -1737,6 +2017,9 @@ class CasheroViewModel(
             val demo = isDemo()
             val userMsg = AssistantMessage(id = FinanceEngine.newId(), isUser = true, text = trimmed)
             repository.saveAssistantMessage(userMsg, demo)
+            mirrorToCloud(demo, PendingSyncOp(RecordCollections.ASSISTANT_MESSAGES, userMsg.id, PendingSyncOp.ACTION_UPSERT)) {
+                cloudSync.pushAssistantMessage(userMsg)
+            }
             _aiError.value = null
             _lastFailedPrompt.value = null
             _aiLoading.value = true
@@ -1787,6 +2070,9 @@ class CasheroViewModel(
                     pendingAction = result.pendingAction,
                 )
                 repository.saveAssistantMessage(reply, demo)
+                mirrorToCloud(demo, PendingSyncOp(RecordCollections.ASSISTANT_MESSAGES, reply.id, PendingSyncOp.ACTION_UPSERT)) {
+                    cloudSync.pushAssistantMessage(reply)
+                }
             } catch (e: TimeoutCancellationException) {
                 _aiError.value = "Ask AI took too long to respond. Please tap retry."
                 _lastFailedPrompt.value = trimmed
@@ -1914,19 +2200,32 @@ class CasheroViewModel(
                     }
                 }
             }
-            repository.saveAssistantMessage(message.copy(actionApplied = true), demo)
+            val applied = message.copy(actionApplied = true)
+            repository.saveAssistantMessage(applied, demo)
+            mirrorToCloud(demo, PendingSyncOp(RecordCollections.ASSISTANT_MESSAGES, applied.id, PendingSyncOp.ACTION_UPSERT)) {
+                cloudSync.pushAssistantMessage(applied)
+            }
         }
     }
 
     fun dismissAssistantAction(message: AssistantMessage) {
         viewModelScope.launch {
-            repository.saveAssistantMessage(message.copy(actionDismissed = true), isDemo())
+            val demo = isDemo()
+            val dismissed = message.copy(actionDismissed = true)
+            repository.saveAssistantMessage(dismissed, demo)
+            mirrorToCloud(demo, PendingSyncOp(RecordCollections.ASSISTANT_MESSAGES, dismissed.id, PendingSyncOp.ACTION_UPSERT)) {
+                cloudSync.pushAssistantMessage(dismissed)
+            }
         }
     }
 
     fun clearAssistantChat() {
         viewModelScope.launch {
-            repository.clearAssistantMessages(isDemo())
+            val demo = isDemo()
+            repository.clearAssistantMessages(demo)
+            mirrorToCloud(demo, PendingSyncOp(RecordCollections.ASSISTANT_MESSAGES, "__clear__", PendingSyncOp.ACTION_CLEAR)) {
+                cloudSync.clearAssistantMessages()
+            }
             _lastAnalysis.value = null
             _lastCheckin.value = null
             _lastAnalysisSummary.value = null
@@ -2177,19 +2476,44 @@ class CasheroViewModel(
 
     // ─── Notifications ─────────────────────────────────────────────
     fun clearNotifications() {
-        viewModelScope.launch { repository.clearNotifications(isDemo()) }
+        viewModelScope.launch {
+            val demo = isDemo()
+            repository.clearNotifications(demo)
+            mirrorToCloud(demo, PendingSyncOp(RecordCollections.NOTIFICATIONS, "__clear__", PendingSyncOp.ACTION_CLEAR)) {
+                cloudSync.clearNotifications()
+            }
+        }
     }
 
     // ─── PDF / CSV Bank Statement Import (with AI JSON conversion & Review) ─────
+    fun cancelPdfImport(keepPartial: Boolean) {
+        val partial = partialPdfResult
+        pdfImportJob?.cancel()
+        pdfImportJob = null
+        _statementImportLoading.value = false
+        _statementImportStatus.value = ""
+        _statementImportProgress.value = PdfImportProgress("")
+        if (keepPartial && partial != null && (partial.expenses.isNotEmpty() || partial.credits.isNotEmpty())) {
+            val count = partial.expenses.size + partial.credits.size
+            stageImportResult(partial, sourceLabel = "PDF (Partial)")
+            emitMessage("Stopped early — reviewing $count transaction${if (count == 1) "" else "s"} extracted so far.")
+        } else {
+            emitMessage("PDF import cancelled.")
+        }
+        partialPdfResult = null
+    }
+
     fun importPdfStatement(uri: Uri) {
         if (isDemo()) {
             emitMessage("Exit demo mode before importing a bank statement.")
             return
         }
         if (_statementImportLoading.value) return
-        viewModelScope.launch {
+        partialPdfResult = null
+        pdfImportJob = viewModelScope.launch {
             _statementImportLoading.value = true
             _statementImportStatus.value = "Preparing PDF bank statement..."
+            _statementImportProgress.value = PdfImportProgress("Preparing PDF bank statement...")
             try {
                 val result = PdfStatementParser.parsePdfUri(
                     context = appContext,
@@ -2197,6 +2521,8 @@ class CasheroViewModel(
                     defaultCurrency = currency(),
                     geminiAi = geminiAi,
                     onProgress = { status -> _statementImportStatus.value = status },
+                    onProgressUpdate = { progress -> _statementImportProgress.value = progress },
+                    onBatchComplete = { partial -> partialPdfResult = partial },
                 )
                 if (result.expenses.isEmpty() && result.credits.isEmpty()) {
                     emitMessage(result.errors.firstOrNull() ?: "No transactions found in this PDF statement.")
@@ -2221,6 +2547,8 @@ class CasheroViewModel(
             } finally {
                 _statementImportLoading.value = false
                 _statementImportStatus.value = ""
+                _statementImportProgress.value = PdfImportProgress("")
+                pdfImportJob = null
             }
         }
     }
@@ -2470,6 +2798,16 @@ class CasheroViewModel(
         val state = uiState.value
         val summary = FinanceEngine.calculateTaxReserve(state.workspace, state.settings)
         return CsvAndBackupUtils.taxReserveToCsv(summary, state.settings.taxReserveRate, state.settings.currency)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        networkCallback?.let { cb ->
+            runCatching {
+                appContext.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+            }
+            networkCallback = null
+        }
     }
 
     class Factory(

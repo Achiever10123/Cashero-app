@@ -6,7 +6,10 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.cashero.ai.domain.CreditClassification
 import org.cashero.ai.domain.CsvAndBackupUtils
@@ -20,6 +23,13 @@ import org.cashero.ai.domain.WalletType
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.min
+
+data class PdfImportProgress(
+    val status: String,
+    val currentPage: Int = 0,
+    val totalPages: Int = 0,
+    val foundTransactions: Int = 0,
+)
 
 object PdfStatementParser {
 
@@ -40,10 +50,16 @@ object PdfStatementParser {
         defaultCurrency: String,
         geminiAi: GeminiAiService,
         onProgress: (String) -> Unit,
+        onProgressUpdate: (PdfImportProgress) -> Unit = {},
+        onBatchComplete: (CsvImportResult) -> Unit = {},
     ): CsvImportResult = withContext(Dispatchers.IO) {
         val tempFile = File.createTempFile("cashero_stmt_", ".pdf", context.cacheDir)
         try {
-            onProgress("Reading PDF bank statement...")
+            fun report(status: String, currentPage: Int = 0, totalPages: Int = 0, found: Int = 0) {
+                onProgress(status)
+                onProgressUpdate(PdfImportProgress(status, currentPage, totalPages, found))
+            }
+            report("Reading PDF bank statement...")
             val bytesCopied = copyUriToFile(context, uri, tempFile)
             if (bytesCopied <= 0L) {
                 return@withContext CsvImportResult(
@@ -69,6 +85,7 @@ object PdfStatementParser {
                 )
             }
 
+            val pagesToProcess = min(pageCount, HARD_MAX_PAGES)
             val useDirectPdf = bytesCopied <= DIRECT_PDF_MAX_BYTES && pageCount <= DIRECT_PDF_MAX_PAGES
             val mergedDebits = mutableListOf<PdfStatementDebitItem>()
             val mergedCredits = mutableListOf<PdfStatementCreditItem>()
@@ -77,7 +94,7 @@ object PdfStatementParser {
 
             var handledDirectly = false
             if (useDirectPdf) {
-                onProgress("Converting PDF statement to structured JSON with AI...")
+                report("Converting PDF statement to structured JSON with AI...", 0, pagesToProcess, 0)
                 try {
                     val pdfBytes = tempFile.readBytes()
                     val result = callWithAppCheckRetry {
@@ -87,19 +104,22 @@ object PdfStatementParser {
                     mergedDebits += result.debits
                     mergedCredits += result.credits
                     handledDirectly = true
+                    report("Done reading PDF", pagesToProcess, pagesToProcess, mergedDebits.size + mergedCredits.size)
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
                     if (!isMaxTokensError(e)) throw e
-                    onProgress("Statement is dense — splitting pages to extract every row...")
+                    report("Statement is dense — splitting pages to extract every row...", 0, pagesToProcess, 0)
                 }
             }
 
             if (!handledDirectly) {
-                val pagesToProcess = min(pageCount, HARD_MAX_PAGES)
                 if (pageCount > HARD_MAX_PAGES) {
                     warnings += "Processed the first $HARD_MAX_PAGES of $pageCount pages. Import a shorter range for the rest."
                 }
                 val totalBatches = (pagesToProcess + PAGES_PER_BATCH - 1) / PAGES_PER_BATCH
                 for (batchIdx in 0 until totalBatches) {
+                    currentCoroutineContext().ensureActive()
                     val startPage = batchIdx * PAGES_PER_BATCH
                     val endPageExclusive = min(startPage + PAGES_PER_BATCH, pagesToProcess)
                     val batchLabel = if (endPageExclusive - startPage == 1) {
@@ -107,23 +127,59 @@ object PdfStatementParser {
                     } else {
                         "pages ${startPage + 1}-${endPageExclusive} of $pagesToProcess"
                     }
-                    onProgress("AI converting $batchLabel to JSON (${batchIdx + 1}/$totalBatches)...")
+                    val foundSoFar = mergedDebits.size + mergedCredits.size
+                    report(
+                        status = "Reading $batchLabel (${batchIdx + 1}/$totalBatches)...",
+                        currentPage = startPage,
+                        totalPages = pagesToProcess,
+                        found = foundSoFar,
+                    )
 
                     val bitmaps = renderPageRange(tempFile, startPage, endPageExclusive)
                     try {
                         if (bitmaps.isNotEmpty()) {
-                            val batchResults = parseBitmapsWithAutoSplit(
-                                bitmaps = bitmaps,
-                                batchLabel = batchLabel,
-                                defaultCurrency = resolvedCurrency,
-                                geminiAi = geminiAi,
-                                onProgress = onProgress,
-                                splitDepth = 0,
+                            try {
+                                val batchResults = parseBitmapsWithAutoSplit(
+                                    bitmaps = bitmaps,
+                                    batchLabel = batchLabel,
+                                    defaultCurrency = resolvedCurrency,
+                                    geminiAi = geminiAi,
+                                    onProgress = { msg ->
+                                        report(msg, startPage, pagesToProcess, mergedDebits.size + mergedCredits.size)
+                                    },
+                                    splitDepth = 0,
+                                )
+                                batchResults.forEach { res ->
+                                    if (res.currency.isNotBlank()) resolvedCurrency = res.currency
+                                    mergedDebits += res.debits
+                                    mergedCredits += res.credits
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (batchErr: Exception) {
+                                // Keep previously extracted rows instead of failing the entire import
+                                if (mergedDebits.isNotEmpty() || mergedCredits.isNotEmpty()) {
+                                    warnings += "Could not read $batchLabel: ${batchErr.message.orEmpty().ifBlank { "error" }}"
+                                } else {
+                                    throw batchErr
+                                }
+                            }
+                            val updatedTotal = mergedDebits.size + mergedCredits.size
+                            report(
+                                status = "Finished $batchLabel · $updatedTotal found",
+                                currentPage = endPageExclusive,
+                                totalPages = pagesToProcess,
+                                found = updatedTotal,
                             )
-                            batchResults.forEach { res ->
-                                if (res.currency.isNotBlank()) resolvedCurrency = res.currency
-                                mergedDebits += res.debits
-                                mergedCredits += res.credits
+                            if (updatedTotal > 0) {
+                                onBatchComplete(
+                                    toCsvImportResult(
+                                        debits = mergedDebits.toList(),
+                                        credits = mergedCredits.toList(),
+                                        currency = resolvedCurrency.ifBlank { defaultCurrency },
+                                        initialErrors = warnings.toList(),
+                                    )
+                                )
                             }
                         }
                     } finally {
@@ -151,11 +207,14 @@ object PdfStatementParser {
         onProgress: (String) -> Unit,
         splitDepth: Int,
     ): List<PdfStatementResult> {
+        currentCoroutineContext().ensureActive()
         return try {
             val result = callWithAppCheckRetry {
                 geminiAi.parseBankStatementPages(bitmaps, defaultCurrency, batchLabel)
             }
             listOf(result)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             if (!isMaxTokensError(e)) throw e
 

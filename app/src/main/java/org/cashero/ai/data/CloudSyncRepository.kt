@@ -18,7 +18,11 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.cashero.ai.R
+import org.cashero.ai.domain.AppNotification
+import org.cashero.ai.domain.AssistantMessage
 import org.cashero.ai.domain.Client
 import org.cashero.ai.domain.DebtAccount
 import org.cashero.ai.domain.Expense
@@ -28,6 +32,7 @@ import org.cashero.ai.domain.IncomeStream
 import org.cashero.ai.domain.Invoice
 import org.cashero.ai.domain.InvoiceLineItem
 import org.cashero.ai.domain.Payout
+import org.cashero.ai.domain.PendingAssistantAction
 import org.cashero.ai.domain.Project
 import org.cashero.ai.domain.RecurringRule
 import org.cashero.ai.domain.SavingsGoal
@@ -62,6 +67,8 @@ data class RemoteSyncSnapshot(
     val invoices: List<Invoice> = emptyList(),
     val income: List<IncomeRecord> = emptyList(),
     val funds: List<FundTransaction> = emptyList(),
+    val assistantMessages: List<AssistantMessage> = emptyList(),
+    val notifications: List<AppNotification> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = settings == null &&
@@ -75,10 +82,30 @@ data class RemoteSyncSnapshot(
             streams.isEmpty() &&
             invoices.isEmpty() &&
             income.isEmpty() &&
-            funds.isEmpty()
+            funds.isEmpty() &&
+            assistantMessages.isEmpty() &&
+            notifications.isEmpty()
+
+    fun toWorkspaceData(): WorkspaceData = WorkspaceData(
+        expenses = expenses,
+        payouts = payouts,
+        goals = goals,
+        debts = debts,
+        recurring = recurring,
+        clients = clients,
+        invoices = invoices,
+        incomeStreams = streams,
+        incomeRecords = income,
+        projects = projects,
+        fundTransactions = funds,
+        assistantMessages = assistantMessages.sortedBy { it.timestamp },
+        notifications = notifications.sortedByDescending { it.timestamp },
+    )
 }
 
 class CloudSyncRepository(context: Context) {
+
+    private val syncJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
         context.getString(R.string.firestore_database_id)
@@ -123,6 +150,10 @@ class CloudSyncRepository(context: Context) {
             .map { snap -> snap.documents.mapNotNull { it.toIncomeRecord() } }
         val fundsFlow = col(userId, "funds").snapshots()
             .map { snap -> snap.documents.mapNotNull { it.toFundTransaction() } }
+        val messagesFlow = col(userId, RecordCollections.ASSISTANT_MESSAGES).snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toAssistantMessage() } }
+        val notifsFlow = col(userId, RecordCollections.NOTIFICATIONS).snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.toAppNotification() } }
 
         val part1 = combine(settingsFlow, expensesFlow, payoutsFlow, goalsFlow, recurringFlow) { s, e, p, g, r ->
             Part1(s, e, p, g, r)
@@ -130,22 +161,27 @@ class CloudSyncRepository(context: Context) {
         val part2 = combine(clientsFlow, projectsFlow, streamsFlow, invoicesFlow, incomeFlow) { c, p, s, inv, inc ->
             Part2(c, p, s, inv, inc)
         }
+        val part3 = combine(fundsFlow, debtsFlow, messagesFlow, notifsFlow) { f, d, m, n ->
+            Part3(f, d, m, n)
+        }
         return flow {
             emitAll(
-                combine(part1, part2, fundsFlow, debtsFlow) { p1, p2, f, d ->
+                combine(part1, part2, part3) { p1, p2, p3 ->
                     RemoteSyncSnapshot(
                         settings = p1.settings,
                         expenses = p1.expenses,
                         payouts = p1.payouts,
                         goals = p1.goals,
-                        debts = d,
+                        debts = p3.debts,
                         recurring = p1.recurring,
                         clients = p2.clients,
                         projects = p2.projects,
                         streams = p2.streams,
                         invoices = p2.invoices,
                         income = p2.income,
-                        funds = f,
+                        funds = p3.funds,
+                        assistantMessages = p3.messages,
+                        notifications = p3.notifications,
                     )
                 }.catch { e ->
                     if (e is CancellationException) throw e
@@ -170,6 +206,13 @@ class CloudSyncRepository(context: Context) {
         val streams: List<IncomeStream>,
         val invoices: List<Invoice>,
         val income: List<IncomeRecord>,
+    )
+
+    private data class Part3(
+        val funds: List<FundTransaction>,
+        val debts: List<DebtAccount>,
+        val messages: List<AssistantMessage>,
+        val notifications: List<AppNotification>,
     )
 
     private suspend fun upsertDoc(
@@ -221,7 +264,10 @@ class CloudSyncRepository(context: Context) {
         }
     }
 
-    suspend fun pushSettings(settings: UserSettings): Result<Unit> {
+    suspend fun pushSettings(settings: UserSettings): Result<Unit> =
+        pushRemoteSettings(settings.toRemoteProfileSettings())
+
+    suspend fun pushRemoteSettings(settings: RemoteProfileSettings): Result<Unit> {
         val deleteKeys = if (settings.monthlyBudgetMinor == null) listOf("monthlyBudgetMinor") else emptyList()
         return upsertDoc(
             collection = "profile",
@@ -458,9 +504,128 @@ class CloudSyncRepository(context: Context) {
         )
     )
 
-    suspend fun uploadLocalWorkspace(workspace: WorkspaceData, settings: UserSettings): Result<Unit> {
+    suspend fun pushAssistantMessage(msg: AssistantMessage): Result<Unit> = upsertDoc(
+        collection = RecordCollections.ASSISTANT_MESSAGES,
+        docId = msg.id,
+        fields = mapOf(
+            "isUser" to msg.isUser,
+            "text" to msg.text.take(8000),
+            "timestamp" to msg.timestamp.coerceAtLeast(0L),
+            "pendingActionJson" to msg.pendingAction?.let {
+                runCatching { syncJson.encodeToString(it).take(4000) }.getOrNull()
+            },
+            "actionApplied" to msg.actionApplied,
+            "actionDismissed" to msg.actionDismissed,
+        )
+    )
+
+    suspend fun clearAssistantMessages(): Result<Unit> = clearCollection(RecordCollections.ASSISTANT_MESSAGES)
+
+    suspend fun pushNotification(notification: AppNotification): Result<Unit> = upsertDoc(
+        collection = RecordCollections.NOTIFICATIONS,
+        docId = notification.id,
+        fields = mapOf(
+            "type" to notification.type.take(40).ifBlank { "info" },
+            "message" to notification.message.take(1000).ifBlank { "Notification" },
+            "timestamp" to notification.timestamp.coerceAtLeast(0L),
+            "read" to notification.read,
+        )
+    )
+
+    suspend fun clearNotifications(): Result<Unit> = clearCollection(RecordCollections.NOTIFICATIONS)
+
+    private suspend fun clearCollection(collection: String): Result<Unit> {
+        val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val path = "users/$uid/$collection"
         return try {
-            pushSettings(settings).getOrThrow()
+            val snap = col(uid, collection).get().await()
+            val docs = snap.documents
+            for (chunk in docs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.DELETE, path))
+        }
+    }
+
+    suspend fun deleteAllUserData(userId: String): Result<Unit> {
+        val uid = userId.trim()
+        if (uid.isEmpty()) return Result.failure(IllegalArgumentException("Missing user ID"))
+        val collections = listOf(
+            "profile",
+            "expenses",
+            "payouts",
+            "goals",
+            "debts",
+            "recurring",
+            "clients",
+            "projects",
+            "streams",
+            "invoices",
+            "income",
+            "funds",
+            RecordCollections.ASSISTANT_MESSAGES,
+            RecordCollections.NOTIFICATIONS,
+        )
+        return try {
+            for (collectionName in collections) {
+                val snap = col(uid, collectionName).get().await()
+                for (chunk in snap.documents.chunked(400)) {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.DELETE, "users/$uid"))
+        }
+    }
+
+    suspend fun executePendingOp(
+        op: PendingSyncOp,
+        localWorkspace: WorkspaceData,
+        localSettings: UserSettings,
+    ): Result<Unit> {
+        return when (op.action) {
+            PendingSyncOp.ACTION_CLEAR -> clearCollection(op.collection)
+            PendingSyncOp.ACTION_DELETE -> deleteDoc(op.collection, op.docId)
+            else -> when (op.collection) {
+                "settings" -> pushSettings(localSettings)
+                "expenses" -> localWorkspace.expenses.firstOrNull { it.id == op.docId }?.let { pushExpense(it) } ?: Result.success(Unit)
+                "payouts" -> localWorkspace.payouts.firstOrNull { it.id == op.docId }?.let { pushPayout(it) } ?: Result.success(Unit)
+                "goals" -> localWorkspace.goals.firstOrNull { it.id == op.docId }?.let { pushGoal(it) } ?: Result.success(Unit)
+                "debts" -> localWorkspace.debts.firstOrNull { it.id == op.docId }?.let { pushDebt(it) } ?: Result.success(Unit)
+                "recurring" -> localWorkspace.recurring.firstOrNull { it.id == op.docId }?.let { pushRecurring(it) } ?: Result.success(Unit)
+                "clients" -> localWorkspace.clients.firstOrNull { it.id == op.docId }?.let { pushClient(it) } ?: Result.success(Unit)
+                "projects" -> localWorkspace.projects.firstOrNull { it.id == op.docId }?.let { pushProject(it) } ?: Result.success(Unit)
+                "streams" -> localWorkspace.incomeStreams.firstOrNull { it.id == op.docId }?.let { pushStream(it) } ?: Result.success(Unit)
+                "invoices" -> localWorkspace.invoices.firstOrNull { it.id == op.docId }?.let { pushInvoice(it) } ?: Result.success(Unit)
+                "income" -> localWorkspace.incomeRecords.firstOrNull { it.id == op.docId }?.let { pushIncomeRecord(it) } ?: Result.success(Unit)
+                "funds" -> localWorkspace.fundTransactions.firstOrNull { it.id == op.docId }?.let { pushFundTransaction(it) } ?: Result.success(Unit)
+                RecordCollections.ASSISTANT_MESSAGES -> localWorkspace.assistantMessages.firstOrNull { it.id == op.docId }?.let { pushAssistantMessage(it) } ?: Result.success(Unit)
+                RecordCollections.NOTIFICATIONS -> localWorkspace.notifications.firstOrNull { it.id == op.docId }?.let { pushNotification(it) } ?: Result.success(Unit)
+                else -> Result.success(Unit)
+            }
+        }
+    }
+
+    suspend fun uploadLocalWorkspace(workspace: WorkspaceData, settings: UserSettings): Result<Unit> =
+        uploadWorkspaceDelta(workspace = workspace, settingsToUpload = settings.toRemoteProfileSettings())
+
+    suspend fun uploadWorkspaceDelta(
+        workspace: WorkspaceData,
+        settingsToUpload: RemoteProfileSettings? = null,
+    ): Result<Unit> {
+        return try {
+            settingsToUpload?.let { pushRemoteSettings(it).getOrThrow() }
             workspace.expenses.filterNot { it.demo }.forEach { pushExpense(it).getOrThrow() }
             workspace.payouts.filterNot { it.demo }.forEach { pushPayout(it).getOrThrow() }
             workspace.goals.forEach { pushGoal(it).getOrThrow() }
@@ -472,11 +637,13 @@ class CloudSyncRepository(context: Context) {
             workspace.invoices.forEach { pushInvoice(it).getOrThrow() }
             workspace.incomeRecords.forEach { pushIncomeRecord(it).getOrThrow() }
             workspace.fundTransactions.forEach { pushFundTransaction(it).getOrThrow() }
+            workspace.assistantMessages.forEach { pushAssistantMessage(it).getOrThrow() }
+            workspace.notifications.forEach { pushNotification(it).getOrThrow() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("CloudSync", "Failed uploading local workspace", e)
+            Log.e("CloudSync", "Failed uploading workspace delta", e)
             Result.failure(e)
         }
     }
@@ -700,6 +867,37 @@ class CloudSyncRepository(context: Context) {
             amountMinor = amount,
             date = date,
             note = getString("note") ?: "",
+        )
+    }
+
+    private fun DocumentSnapshot.toAssistantMessage(): AssistantMessage? {
+        val isUser = getBoolean("isUser") ?: return null
+        val text = getString("text") ?: return null
+        val timestamp = getLong("timestamp") ?: 0L
+        val pendingAction = getString("pendingActionJson")?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { syncJson.decodeFromString<PendingAssistantAction>(raw) }.getOrNull()
+        }
+        return AssistantMessage(
+            id = id,
+            isUser = isUser,
+            text = text,
+            timestamp = timestamp,
+            pendingAction = pendingAction,
+            actionApplied = getBoolean("actionApplied") ?: false,
+            actionDismissed = getBoolean("actionDismissed") ?: false,
+        )
+    }
+
+    private fun DocumentSnapshot.toAppNotification(): AppNotification? {
+        val type = getString("type") ?: return null
+        val message = getString("message") ?: return null
+        val timestamp = getLong("timestamp") ?: 0L
+        return AppNotification(
+            id = id,
+            type = type,
+            message = message,
+            timestamp = timestamp,
+            read = getBoolean("read") ?: false,
         )
     }
 }

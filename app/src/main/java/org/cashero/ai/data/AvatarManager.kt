@@ -195,6 +195,17 @@ object AvatarManager {
         }
     }
 
+    suspend fun copyAvatarIfMissing(
+        context: Context,
+        fromUserId: String,
+        toUserId: String,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (hasAvatar(context, toUserId)) return@withContext loadAvatarBitmap(context, toUserId)
+        val source = loadAvatarBitmap(context, fromUserId) ?: return@withContext null
+        runCatching { writeSanitizedJpeg(context, toUserId, source) }.getOrNull() ?: return@withContext null
+        source
+    }
+
     private fun readBounded(stream: InputStream, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)

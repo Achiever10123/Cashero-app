@@ -190,6 +190,24 @@ service cloud.firestore {
              isValidOptStr(data, 'note', 300);
     }
 
+    function isValidAssistantMessage(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.isUser is bool &&
+             data.text is string && data.text.size() <= 8000 &&
+             data.timestamp is int && data.timestamp >= 0 &&
+             isValidOptStr(data, 'pendingActionJson', 4000) &&
+             (!('actionApplied' in data) || data.actionApplied is bool) &&
+             (!('actionDismissed' in data) || data.actionDismissed is bool);
+    }
+
+    function isValidNotification(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.type is string && data.type.size() >= 1 && data.type.size() <= 40 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+             data.timestamp is int && data.timestamp >= 0 &&
+             data.read is bool;
+    }
+
     match /users/{userId} {
       // Profile settings and synced avatar documents
       match /profile/{docId} {
@@ -395,6 +413,38 @@ service cloud.firestore {
                          isValidTimestampsUpdate(incoming()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'originalBalanceMinor', 'balanceMinor', 'aprPercent', 'minimumPaymentMinor', 'dueDayOfMonth', 'note', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(debtId);
+      }
+
+      match /assistant_messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(messageId) &&
+                         incoming().keys().hasAll(['userId', 'isUser', 'text', 'timestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'isUser', 'text', 'timestamp', 'pendingActionJson', 'actionApplied', 'actionDismissed', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidAssistantMessage(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(messageId) &&
+                         isValidAssistantMessage(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['isUser', 'text', 'timestamp', 'pendingActionJson', 'actionApplied', 'actionDismissed', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) && isValidId(notificationId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(notificationId) &&
+                         incoming().keys().hasAll(['userId', 'type', 'message', 'timestamp', 'read', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'message', 'timestamp', 'read', 'createdAt', 'updatedAt']) &&
+                         isValidTimestampsCreate(incoming()) &&
+                         isValidNotification(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(notificationId) &&
+                         isValidNotification(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTimestampsUpdate(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'message', 'timestamp', 'read', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(notificationId);
       }
     }
 
