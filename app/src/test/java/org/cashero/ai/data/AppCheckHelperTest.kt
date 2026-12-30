@@ -83,7 +83,7 @@ class AppCheckHelperTest {
         assertFalse(isUsableRecaptchaSiteKey(null))
         assertFalse(isUsableRecaptchaSiteKey("   "))
         assertFalse(isUsableRecaptchaSiteKey("recaptcha-site-key-pending-publish"))
-        assertTrue(isUsableRecaptchaSiteKey("6Levjk4uAAAAAAkMPkYoLcs0EiXlt3CBbtUvY28y"))
+        assertTrue(isUsableRecaptchaSiteKey("6LfiQVQuAAAAAPQrfVbL-AZMOVpRPQCIUwmT_Vo-"))
 
         assertNull(sanitizeDebugToken(null))
         assertNull(sanitizeDebugToken("   "))
