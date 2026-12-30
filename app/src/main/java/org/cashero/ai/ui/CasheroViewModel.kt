@@ -113,6 +113,9 @@ data class PendingCsvImportState(
     val expenseDrafts: List<org.cashero.ai.domain.StatementExpenseDraft> = emptyList(),
     val creditDrafts: List<org.cashero.ai.domain.StatementCreditDraft> = emptyList(),
     val sourceLabel: String = "CSV",
+    val sourceJobId: String? = null,
+    val failedChunkCount: Int = 0,
+    val warningMessage: String = "",
 )
 
 data class CasheroUiState(
@@ -216,6 +219,16 @@ class CasheroViewModel(
     val pendingGuestMergePreview: StateFlow<PendingGuestMergePreview?> = _pendingGuestMergePreview
     private val _pendingSyncCount = MutableStateFlow(0)
     val pendingSyncCount: StateFlow<Int> = _pendingSyncCount
+    private val importStore: org.cashero.ai.data.StatementImportStore = org.cashero.ai.data.StatementImportStore(
+        dao = (appContext as org.cashero.ai.CasheroApplication).database.workspaceDao(),
+        appContext = appContext,
+    )
+    private val _activeImportJob = MutableStateFlow<org.cashero.ai.domain.StatementImportJob?>(null)
+    val activeImportJob: StateFlow<org.cashero.ai.domain.StatementImportJob?> = _activeImportJob
+    private val _statementReviewQueue = MutableStateFlow<List<org.cashero.ai.domain.StatementReviewQueueItem>>(emptyList())
+    val statementReviewQueue: StateFlow<List<org.cashero.ai.domain.StatementReviewQueueItem>> = _statementReviewQueue
+    private var lastObservedJobId: String? = null
+    private var lastObservedJobStatus: org.cashero.ai.domain.StatementImportStatus? = null
     private val recurringLogInFlight = mutableSetOf<String>()
 
     private var lastAlertedPeriodKey: String = ""
@@ -309,6 +322,41 @@ class CasheroViewModel(
                         }
                     }
                 }
+        }
+        viewModelScope.launch {
+            importStore.observeJobs(userId).collect { jobs ->
+                val active = jobs.firstOrNull { it.isActive }
+                _activeImportJob.value = active
+                val latest = jobs.firstOrNull()
+                if (latest != null) {
+                    val isNewTransition = latest.jobId == lastObservedJobId &&
+                        lastObservedJobStatus != latest.status &&
+                        (lastObservedJobStatus == org.cashero.ai.domain.StatementImportStatus.RUNNING ||
+                            lastObservedJobStatus == org.cashero.ai.domain.StatementImportStatus.PREPARING)
+                    if (isNewTransition) {
+                        when (latest.status) {
+                            org.cashero.ai.domain.StatementImportStatus.AWAITING_REVIEW -> {
+                                if (!latest.isHidden && _pendingCsvImport.value == null) {
+                                    openQueuedStatementReview(latest.jobId)
+                                } else {
+                                    emitMessage("${latest.foundTotal} transaction(s) from ${latest.fileName} ready to review.")
+                                }
+                            }
+                            org.cashero.ai.domain.StatementImportStatus.FAILED -> {
+                                emitMessage(latest.errorMessage.ifBlank { "Statement import failed." })
+                            }
+                            else -> Unit
+                        }
+                    }
+                    lastObservedJobId = latest.jobId
+                    lastObservedJobStatus = latest.status
+                }
+            }
+        }
+        viewModelScope.launch {
+            importStore.observeReviewQueue(userId).collect { items ->
+                _statementReviewQueue.value = items
+            }
         }
         refreshDailyQuote()
         if (!isGuest) {
@@ -2495,72 +2543,209 @@ class CasheroViewModel(
         }
     }
 
-    // ─── PDF / CSV Bank Statement Import (with AI JSON conversion & Review) ─────
-    fun cancelPdfImport(keepPartial: Boolean) {
-        val partial = partialPdfResult
-        pdfImportJob?.cancel()
-        pdfImportJob = null
-        _statementImportLoading.value = false
-        _statementImportStatus.value = ""
-        _statementImportProgress.value = PdfImportProgress("")
-        if (keepPartial && partial != null && (partial.expenses.isNotEmpty() || partial.credits.isNotEmpty())) {
-            val count = partial.expenses.size + partial.credits.size
-            stageImportResult(partial, sourceLabel = "PDF (Partial)")
-            emitMessage("Stopped early: reviewing $count transaction${if (count == 1) "" else "s"} extracted so far.")
-        } else {
-            emitMessage("PDF import cancelled.")
-        }
-        partialPdfResult = null
-    }
-
-    fun importPdfStatement(uri: Uri) {
+    // ─── Multi-Format Background Bank Statement Import & Review Queue ─────────
+    fun importStatementUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         if (isDemo()) {
             emitMessage("Exit demo mode before importing a bank statement.")
             return
         }
-        if (_statementImportLoading.value) return
-        partialPdfResult = null
-        pdfImportJob = viewModelScope.launch {
-            _statementImportLoading.value = true
-            _statementImportStatus.value = "Preparing PDF bank statement..."
-            _statementImportProgress.value = PdfImportProgress("Preparing PDF bank statement...")
+        if (_activeImportJob.value?.isActive == true) {
+            emitMessage("Another statement import is already running in the background.")
+            _activeImportJob.value?.let { showStatementImportModal(it.jobId) }
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val jobId = FinanceEngine.newId()
             try {
-                val result = PdfStatementParser.parsePdfUri(
-                    context = appContext,
-                    uri = uri,
-                    defaultCurrency = currency(),
-                    geminiAi = geminiAi,
-                    onProgress = { status -> _statementImportStatus.value = status },
-                    onProgressUpdate = { progress -> _statementImportProgress.value = progress },
-                    onBatchComplete = { partial -> partialPdfResult = partial },
-                )
-                if (result.expenses.isEmpty() && result.credits.isEmpty()) {
-                    emitMessage(result.errors.firstOrNull() ?: "No transactions found in this PDF statement.")
+                val (stagedFiles, totalBytes) = importStore.copyUrisToPrivateStorage(jobId, uris)
+                if (stagedFiles.isEmpty() || totalBytes <= 0L) {
+                    importStore.cleanupStagedFilesOnly(jobId)
+                    emitMessage("The selected file is empty or unreadable.")
                     return@launch
                 }
-                stageImportResult(result, sourceLabel = "PDF (AI JSON)")
-            } catch (e: TimeoutCancellationException) {
-                emitMessage("AI PDF conversion timed out. Try a shorter date range and retry.")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("CasheroViewModel", "PDF statement import failed [${e::class.java.simpleName}]: ${e.message}", e)
-                val msg = e.message.orEmpty().trim()
-                emitMessage(
-                    when {
-                        msg.contains("app check", ignoreCase = true) ->
-                            "AI PDF parsing blocked by App Check (mode: $activeAppCheckModeLabel): $msg"
-                        msg.isNotBlank() -> "PDF import failed: $msg"
-                        else -> "Could not parse this PDF statement right now. Please try again."
+
+                val firstUri = uris.first()
+                val firstFile = stagedFiles.first()
+                val displayName = importStore.resolveDisplayName(firstUri) ?: "Statement"
+                val mimeType = appContext.contentResolver.getType(firstUri).orEmpty()
+                val headerBytes = importStore.readHeaderBytes(firstFile)
+                val detected = if (stagedFiles.size > 1 &&
+                    stagedFiles.all {
+                        val name = it.name.lowercase()
+                        name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp")
                     }
+                ) {
+                    org.cashero.ai.domain.StatementFileFormat.IMAGES
+                } else {
+                    org.cashero.ai.domain.MultiFormatStatementParser.detectFormat(displayName, mimeType, headerBytes)
+                }
+
+                if (detected == org.cashero.ai.domain.StatementFileFormat.LEGACY_XLS) {
+                    importStore.cleanupStagedFilesOnly(jobId)
+                    emitMessage(org.cashero.ai.domain.MultiFormatStatementParser.LEGACY_XLS_GUIDANCE)
+                    return@launch
+                }
+
+                // Auto-detect Cashero backup JSON and route straight to the backup restore preview
+                if (detected == org.cashero.ai.domain.StatementFileFormat.JSON &&
+                    totalBytes <= org.cashero.ai.domain.StatementImportLimits.MAX_BACKUP_FILE_BYTES
+                ) {
+                    val rawJson = runCatching { firstFile.readText(Charsets.UTF_8) }.getOrNull()
+                    if (rawJson != null && org.cashero.ai.domain.MultiFormatStatementParser.looksLikeCasheroBackup(rawJson)) {
+                        importStore.cleanupStagedFilesOnly(jobId)
+                        stageBackupRestore(rawJson)
+                        return@launch
+                    }
+                }
+
+                if (detected == org.cashero.ai.domain.StatementFileFormat.UNKNOWN) {
+                    importStore.cleanupStagedFilesOnly(jobId)
+                    emitMessage("Unsupported file type. Try PDF, JPG/PNG, CSV, TSV, TXT, JSON, OFX, QFX, or XLSX.")
+                    return@launch
+                }
+
+                val labelName = if (stagedFiles.size > 1) {
+                    "${stagedFiles.size} statement images"
+                } else displayName
+
+                val job = org.cashero.ai.domain.StatementImportJob(
+                    jobId = jobId,
+                    fileName = labelName,
+                    format = detected,
+                    currency = currency(),
+                    totalBytes = totalBytes,
+                    stagedPaths = stagedFiles.map { it.absolutePath },
+                    status = org.cashero.ai.domain.StatementImportStatus.PREPARING,
+                    statusMessage = "Queued ${detected.label} import...",
                 )
-            } finally {
-                _statementImportLoading.value = false
-                _statementImportStatus.value = ""
-                _statementImportProgress.value = PdfImportProgress("")
-                pdfImportJob = null
+                importStore.saveJob(userId, job)
+                lastObservedJobId = jobId
+                lastObservedJobStatus = org.cashero.ai.domain.StatementImportStatus.PREPARING
+                org.cashero.ai.work.StatementImportWorker.enqueue(appContext, userId, jobId)
+            } catch (e: IllegalArgumentException) {
+                importStore.cleanupStagedFilesOnly(jobId)
+                emitMessage(e.message ?: "Selected file exceeds allowed limits.")
+            } catch (e: Exception) {
+                importStore.cleanupStagedFilesOnly(jobId)
+                Log.e("CasheroViewModel", "Failed to stage statement import", e)
+                emitMessage("Could not start statement import: ${e.message.orEmpty().ifBlank { "error" }}")
             }
         }
+    }
+
+    fun hideStatementImportModal() {
+        val job = _activeImportJob.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = importStore.getJob(userId, job.jobId) ?: job
+            importStore.saveJob(userId, latest.copy(isHidden = true))
+        }
+    }
+
+    fun showStatementImportModal(jobId: String? = null) {
+        val targetId = jobId ?: _activeImportJob.value?.jobId ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = importStore.getJob(userId, targetId) ?: return@launch
+            importStore.saveJob(userId, latest.copy(isHidden = false))
+        }
+    }
+
+    fun stopStatementImportAndReview() {
+        val job = _activeImportJob.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = importStore.getJob(userId, job.jobId) ?: job
+            importStore.saveJob(
+                userId,
+                latest.copy(
+                    stopAndReviewRequested = true,
+                    isHidden = false,
+                    statusMessage = "Finishing active chunk and preparing review...",
+                ),
+            )
+            emitMessage("Stopping after current chunk to review transactions found so far.")
+        }
+    }
+
+    fun cancelStatementImport() {
+        val job = _activeImportJob.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            org.cashero.ai.work.StatementImportWorker.cancel(appContext, job.jobId)
+            val latest = importStore.getJob(userId, job.jobId) ?: job
+            importStore.saveJob(
+                userId,
+                latest.copy(
+                    cancelRequested = true,
+                    status = org.cashero.ai.domain.StatementImportStatus.CANCELLED,
+                    statusMessage = "Cancelled",
+                ),
+            )
+            importStore.deleteJobArtifacts(userId, job.jobId, deleteReview = false)
+            emitMessage("Statement import cancelled.")
+        }
+    }
+
+    fun openQueuedStatementReview(jobId: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val item = if (!jobId.isNullOrBlank()) {
+                importStore.getReviewItem(userId, jobId)
+            } else {
+                _statementReviewQueue.value.firstOrNull()
+            } ?: return@launch
+            stageImportResult(
+                result = item.toCsvImportResult(),
+                sourceLabel = item.sourceLabel,
+                sourceJobId = item.jobId,
+                failedChunkCount = item.failedChunkCount,
+                warningMessage = item.warningMessage,
+            )
+        }
+    }
+
+    fun dismissQueuedStatementReview(jobId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            importStore.deleteReviewItem(userId, jobId)
+        }
+    }
+
+    fun retryFailedStatementImport(jobId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val job = importStore.getJob(userId, jobId) ?: return@launch
+            val hasFiles = job.stagedPaths.any { java.io.File(it).exists() }
+            if (!hasFiles) {
+                emitMessage("Original staged file is no longer available. Please select it again.")
+                return@launch
+            }
+            val resetChunks = job.chunks.map {
+                if (it.status == org.cashero.ai.domain.ImportChunkStatus.FAILED) {
+                    it.copy(status = org.cashero.ai.domain.ImportChunkStatus.PENDING, errorMessage = "")
+                } else it
+            }
+            importStore.saveJob(
+                userId,
+                job.copy(
+                    status = org.cashero.ai.domain.StatementImportStatus.PREPARING,
+                    chunks = resetChunks,
+                    failedChunks = 0,
+                    stopAndReviewRequested = false,
+                    cancelRequested = false,
+                    isHidden = false,
+                    statusMessage = "Retrying failed chunks...",
+                ),
+            )
+            lastObservedJobId = jobId
+            lastObservedJobStatus = org.cashero.ai.domain.StatementImportStatus.PREPARING
+            _pendingCsvImport.value = null
+            org.cashero.ai.work.StatementImportWorker.enqueue(appContext, userId, jobId)
+        }
+    }
+
+    fun cancelPdfImport(keepPartial: Boolean) {
+        if (keepPartial) stopStatementImportAndReview() else cancelStatementImport()
+    }
+
+    fun importPdfStatement(uri: Uri) {
+        importStatementUris(listOf(uri))
     }
 
     fun stageCsvImport(csvContent: String) {
@@ -2578,7 +2763,13 @@ class CasheroViewModel(
         }
     }
 
-    private fun stageImportResult(result: CsvImportResult, sourceLabel: String) {
+    private fun stageImportResult(
+        result: CsvImportResult,
+        sourceLabel: String,
+        sourceJobId: String? = null,
+        failedChunkCount: Int = 0,
+        warningMessage: String = "",
+    ) {
         val existingKeys = uiState.value.workspace.expenses.map {
             val walletKey = it.wallet.trim().lowercase().ifBlank { "cash" }
             "${it.date}|${it.amountMinor}|${it.category.lowercase()}|${it.note.trim().lowercase()}|$walletKey"
@@ -2622,6 +2813,9 @@ class CasheroViewModel(
             expenseDrafts = expenseDrafts,
             creditDrafts = creditDrafts,
             sourceLabel = sourceLabel,
+            sourceJobId = sourceJobId,
+            failedChunkCount = failedChunkCount,
+            warningMessage = warningMessage,
         )
     }
 
@@ -2728,6 +2922,9 @@ class CasheroViewModel(
             }
             val skippedDuplicates = pending.expenseDrafts.count { it.isDuplicate && !it.included }
             val excludedCredits = pending.creditDrafts.count { !it.classification.countsAsIncome }
+            pending.sourceJobId?.let { jobId ->
+                importStore.deleteReviewItem(userId, jobId)
+            }
             emitMessage(
                 "Imported ${selectedExpenses.size} expense(s) and ${incomeCredits.size} payout stream(s) " +
                     "($skippedDuplicates duplicate(s) skipped, $excludedCredits credit(s) excluded)."

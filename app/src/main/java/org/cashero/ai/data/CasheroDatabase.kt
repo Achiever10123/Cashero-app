@@ -30,8 +30,11 @@ data class WorkspaceRecordEntity(
 
 @Dao
 interface WorkspaceDao {
-    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND isDemo = :isDemo AND collection != '${RecordCollections.PENDING_SYNC_OPS}' ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND isDemo = :isDemo AND collection NOT IN ('${RecordCollections.PENDING_SYNC_OPS}', '${RecordCollections.STATEMENT_IMPORT_JOBS}') ORDER BY updatedAt DESC")
     fun observeRecords(userId: String, isDemo: Boolean): Flow<List<WorkspaceRecordEntity>>
+
+    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND isDemo = :isDemo ORDER BY updatedAt DESC")
+    fun observeCollection(userId: String, collection: String, isDemo: Boolean): Flow<List<WorkspaceRecordEntity>>
 
     @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND isDemo = :isDemo")
     suspend fun getRecordsByCollection(userId: String, collection: String, isDemo: Boolean): List<WorkspaceRecordEntity>
@@ -123,4 +126,5 @@ object RecordCollections {
     const val ASSISTANT_MESSAGES = "assistant_messages"
     const val NOTIFICATIONS = "notifications"
     const val PENDING_SYNC_OPS = "pending_sync_ops"
+    const val STATEMENT_IMPORT_JOBS = "statement_import_jobs"
 }

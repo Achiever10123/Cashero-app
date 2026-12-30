@@ -200,6 +200,7 @@ class CasheroRepository(
         val localMessages = dao.getRecordsByCollection(safeUserId, RecordCollections.ASSISTANT_MESSAGES, isDemo = false)
         val localNotifs = dao.getRecordsByCollection(safeUserId, RecordCollections.NOTIFICATIONS, isDemo = false)
         val pendingOps = dao.getRecordsByCollection(safeUserId, RecordCollections.PENDING_SYNC_OPS, isDemo = false)
+        val importJobs = dao.getRecordsByCollection(safeUserId, RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
         dao.clearWorkspace(safeUserId, isDemo = false)
         val entities = buildList {
             data.expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
@@ -235,6 +236,7 @@ class CasheroRepository(
                 localNotifs.filter { it.recordId !in dataNotifIds }.forEach { add(it) }
             }
             addAll(pendingOps)
+            addAll(importJobs)
         }
         if (entities.isNotEmpty()) dao.upsertAll(entities)
     }

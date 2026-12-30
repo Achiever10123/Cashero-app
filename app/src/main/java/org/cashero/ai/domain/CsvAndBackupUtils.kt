@@ -269,7 +269,7 @@ object CsvAndBackupUtils {
         )
     }
 
-    private fun suggestCreditClassification(description: String, type: String): CreditClassification {
+    internal fun suggestCreditClassification(description: String, type: String): CreditClassification {
         val text = "$type $description".lowercase()
         return when {
             Regex("salary|payroll|wage|stipend").containsMatchIn(text) -> CreditClassification.SALARY
@@ -290,7 +290,7 @@ object CsvAndBackupUtils {
         return cleaned.take(60)
     }
 
-    private fun parseCsvLine(line: String, delimiter: Char): List<String> {
+    internal fun parseCsvLine(line: String, delimiter: Char): List<String> {
         val result = mutableListOf<String>()
         val current = StringBuilder()
         var inQuotes = false
@@ -314,7 +314,7 @@ object CsvAndBackupUtils {
         return result
     }
 
-    private fun parseFlexibleDate(value: String): String? {
+    internal fun parseFlexibleDate(value: String): String? {
         if (MoneyUtils.isValidIsoDate(value)) return value
         val m1 = Regex("^(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})$").find(value)
         if (m1 != null) {
@@ -338,7 +338,7 @@ object CsvAndBackupUtils {
         return null
     }
 
-    private fun parseFlexibleAmount(value: String, currency: String): Long? {
+    internal fun parseFlexibleAmount(value: String, currency: String): Long? {
         val cleaned = value.trim()
             .replace("(", "-")
             .replace(")", "")

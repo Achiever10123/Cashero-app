@@ -2,6 +2,7 @@ package org.cashero.ai.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -10,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.cashero.ai.domain.CreditClassification
 import org.cashero.ai.domain.CsvAndBackupUtils
@@ -17,8 +20,11 @@ import org.cashero.ai.domain.CsvImportResult
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.FinanceEngine
+import org.cashero.ai.domain.ImportChunkResultPayload
 import org.cashero.ai.domain.MoneyUtils
+import org.cashero.ai.domain.QueuedCreditRow
 import org.cashero.ai.domain.StatementCreditRow
+import org.cashero.ai.domain.StatementImportLimits
 import org.cashero.ai.domain.WalletType
 import java.io.File
 import kotlin.math.abs
@@ -37,12 +43,13 @@ object PdfStatementParser {
     // and automatically split further if any page triggers MAX_TOKENS.
     private const val DIRECT_PDF_MAX_BYTES = 5L * 1024L * 1024L
     private const val DIRECT_PDF_MAX_PAGES = 2
-    private const val HARD_MAX_PAGES = 40
-    private const val HARD_MAX_BYTES = 45L * 1024L * 1024L
-    private const val PAGES_PER_BATCH = 2
+    private const val HARD_MAX_PAGES = StatementImportLimits.MAX_PDF_PAGES
+    private const val HARD_MAX_BYTES = StatementImportLimits.MAX_FILE_BYTES
+    private const val PAGES_PER_BATCH = StatementImportLimits.PDF_PAGES_PER_CHUNK
     private const val RENDER_MAX_WIDTH_PX = 1280
     private const val MAX_VERTICAL_SPLIT_DEPTH = 2
     private const val VERTICAL_SLICE_OVERLAP_FRACTION = 0.08f
+    private val pdfRendererMutex = Mutex()
 
     suspend fun parsePdfUri(
         context: Context,
@@ -71,7 +78,7 @@ object PdfStatementParser {
             if (bytesCopied > HARD_MAX_BYTES) {
                 return@withContext CsvImportResult(
                     expenses = emptyList(),
-                    errors = listOf("This PDF exceeds 45 MB. Export a shorter date range from your bank and try again."),
+                    errors = listOf("This PDF exceeds 75 MB. Export a shorter date range from your bank and try again."),
                     ignoredCount = 0,
                 )
             }
@@ -331,6 +338,113 @@ object PdfStatementParser {
                 src.copyTo(out)
             }
         }
+    }
+
+    suspend fun countPdfPagesSafe(file: File): Int = withContext(Dispatchers.IO) {
+        pdfRendererMutex.withLock { countPdfPages(file) }
+    }
+
+    suspend fun parsePdfChunkFromFile(
+        file: File,
+        jobId: String,
+        chunkIndex: Int,
+        startPage: Int,
+        endPageExclusive: Int,
+        batchLabel: String,
+        defaultCurrency: String,
+        geminiAi: GeminiAiService,
+    ): ImportChunkResultPayload = withContext(Dispatchers.IO) {
+        val bitmaps = pdfRendererMutex.withLock { renderPageRange(file, startPage, endPageExclusive) }
+        try {
+            if (bitmaps.isEmpty()) {
+                return@withContext ImportChunkResultPayload(
+                    jobId = jobId,
+                    chunkIndex = chunkIndex,
+                    errors = listOf("No readable pages in $batchLabel."),
+                )
+            }
+            val results = parseBitmapsWithAutoSplit(
+                bitmaps = bitmaps,
+                batchLabel = batchLabel,
+                defaultCurrency = defaultCurrency,
+                geminiAi = geminiAi,
+                onProgress = {},
+                splitDepth = 0,
+            )
+            val resolvedCurrency = results.firstOrNull { it.currency.isNotBlank() }?.currency ?: defaultCurrency
+            val debits = results.flatMap { it.debits }
+            val credits = results.flatMap { it.credits }
+            val csvRes = toCsvImportResult(debits, credits, resolvedCurrency, emptyList())
+            ImportChunkResultPayload(
+                jobId = jobId,
+                chunkIndex = chunkIndex,
+                expenses = csvRes.expenses,
+                credits = csvRes.credits.map { QueuedCreditRow.from(it) },
+                uncertainExpenseIds = csvRes.uncertainExpenseIds.toList(),
+                errors = csvRes.errors,
+            )
+        } finally {
+            bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    suspend fun parseImageFilesChunk(
+        files: List<File>,
+        jobId: String,
+        chunkIndex: Int,
+        batchLabel: String,
+        defaultCurrency: String,
+        geminiAi: GeminiAiService,
+    ): ImportChunkResultPayload = withContext(Dispatchers.IO) {
+        val bitmaps = files.mapNotNull { decodeSampledBitmap(it, RENDER_MAX_WIDTH_PX) }
+        try {
+            if (bitmaps.isEmpty()) {
+                return@withContext ImportChunkResultPayload(
+                    jobId = jobId,
+                    chunkIndex = chunkIndex,
+                    errors = listOf("Could not decode image(s) in $batchLabel."),
+                )
+            }
+            val results = parseBitmapsWithAutoSplit(
+                bitmaps = bitmaps,
+                batchLabel = batchLabel,
+                defaultCurrency = defaultCurrency,
+                geminiAi = geminiAi,
+                onProgress = {},
+                splitDepth = 0,
+            )
+            val resolvedCurrency = results.firstOrNull { it.currency.isNotBlank() }?.currency ?: defaultCurrency
+            val debits = results.flatMap { it.debits }
+            val credits = results.flatMap { it.credits }
+            val csvRes = toCsvImportResult(debits, credits, resolvedCurrency, emptyList())
+            ImportChunkResultPayload(
+                jobId = jobId,
+                chunkIndex = chunkIndex,
+                expenses = csvRes.expenses,
+                credits = csvRes.credits.map { QueuedCreditRow.from(it) },
+                uncertainExpenseIds = csvRes.uncertainExpenseIds.toList(),
+                errors = csvRes.errors,
+            )
+        } finally {
+            bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    private fun decodeSampledBitmap(file: File, maxWidthPx: Int): Bitmap? {
+        if (!file.exists() || file.length() <= 0L) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > maxWidthPx * 2 || bounds.outHeight / sampleSize > maxWidthPx * 3) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        }.getOrNull()
     }
 
     private fun countPdfPages(file: File): Int {

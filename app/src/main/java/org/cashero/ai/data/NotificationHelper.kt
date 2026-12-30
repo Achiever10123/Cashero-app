@@ -20,6 +20,7 @@ object NotificationHelper {
     const val CHANNEL_RECURRING = "cashero_recurring_reminders"
     const val CHANNEL_GOALS = "cashero_goals_payouts"
     const val CHANNEL_CHECKIN = "cashero_weekly_checkin"
+    const val CHANNEL_IMPORTS = "cashero_statement_imports"
 
     const val ACTION_BUDGET_ALERTS = "org.cashero.ai.ACTION_BUDGET_ALERTS"
     const val ACTION_RECURRING = "org.cashero.ai.ACTION_RECURRING"
@@ -29,6 +30,7 @@ object NotificationHelper {
     const val ACTION_HISTORY = "org.cashero.ai.ACTION_HISTORY"
     const val ACTION_QUICK_ADD = "org.cashero.ai.ACTION_QUICK_ADD"
     const val ACTION_INTEL = "org.cashero.ai.ACTION_INTEL"
+    const val ACTION_REVIEW_IMPORTS = "org.cashero.ai.ACTION_REVIEW_IMPORTS"
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -59,6 +61,11 @@ object NotificationHelper {
                 "Weekly Check-In",
                 NotificationManager.IMPORTANCE_LOW
             ).apply { description = "Optional weekly summary and financial health reminders." },
+            NotificationChannel(
+                CHANNEL_IMPORTS,
+                "Statement Imports",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "Alerts when background bank statement parsing finishes and is ready to review." },
         )
         manager.createNotificationChannels(channels)
     }

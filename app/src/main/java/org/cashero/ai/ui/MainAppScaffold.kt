@@ -200,9 +200,8 @@ fun MainAppScaffold(
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
     val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
-    val statementImportLoading by viewModel.statementImportLoading.collectAsStateWithLifecycle()
-    val statementImportStatus by viewModel.statementImportStatus.collectAsStateWithLifecycle()
-    val statementImportProgress by viewModel.statementImportProgress.collectAsStateWithLifecycle()
+    val activeImportJob by viewModel.activeImportJob.collectAsStateWithLifecycle()
+    val statementReviewQueue by viewModel.statementReviewQueue.collectAsStateWithLifecycle()
     val pendingGuestMergePreview by viewModel.pendingGuestMergePreview.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     var launchStatementAfterOnboarding by remember { mutableStateOf(false) }
@@ -272,28 +271,44 @@ fun MainAppScaffold(
                 activeSubDest = null
                 selectedTab = 1
             }
+            NotificationHelper.ACTION_REVIEW_IMPORTS -> {
+                viewModel.openQueuedStatementReview()
+            }
         }
         onLaunchActionHandled()
     }
 
-    // Document pickers for PDF (primary) / CSV bank statement import and JSON Backup Restore
+    // Universal multi-format picker: PDF, images (JPG/PNG), CSV, TSV, TXT, JSON, OFX, QFX, XLSX/XLS, and Cashero Backup JSON
     val statementMimeTypes = remember {
-        arrayOf("application/pdf", "text/csv", "text/comma-separated-values", "text/plain")
+        arrayOf(
+            "application/pdf",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "text/csv",
+            "text/comma-separated-values",
+            "text/tab-separated-values",
+            "text/plain",
+            "application/json",
+            "application/ofx",
+            "application/x-ofx",
+            "application/vnd.intu.qfx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel",
+            "application/octet-stream",
+        )
     }
-    val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-            val pathOrName = uri.lastPathSegment.orEmpty().lowercase()
-            val isPdf = mime == "application/pdf" || pathOrName.endsWith(".pdf")
-            if (isPdf) {
-                viewModel.importPdfStatement(uri)
-            } else {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }.getOrNull()?.let { content ->
-                    viewModel.importCsvText(content)
-                }
+    val importNotifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* non-blocking: background import still queues in-app if declined */ }
+    val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                !NotificationHelper.hasNotificationPermission(context)
+            ) {
+                importNotifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
+            viewModel.importStatementUris(uris)
         }
     }
 
@@ -601,6 +616,16 @@ fun MainAppScaffold(
                                 }
                             }
                         }
+
+                        org.cashero.ai.ui.components.StatementImportFloatingPill(
+                            job = activeImportJob,
+                            onExpand = { viewModel.showStatementImportModal() },
+                        )
+                        org.cashero.ai.ui.components.StatementReviewReadyBanner(
+                            item = if (pendingCsvImport == null) statementReviewQueue.firstOrNull() else null,
+                            onReview = { jobId -> viewModel.openQueuedStatementReview(jobId) },
+                            onDismiss = { jobId -> viewModel.dismissQueuedStatementReview(jobId) },
+                        )
 
                         Box(modifier = Modifier.weight(1f)) {
                             val visibleSub = activeSubDest?.takeUnless { it == SubDestination.ADMIN_PANEL && !state.isAdmin }
@@ -1031,77 +1056,12 @@ fun MainAppScaffold(
         )
     }
 
-    if (statementImportLoading) {
-        val progress = statementImportProgress
-        val hasDeterminateProgress = progress.totalPages > 0
-        val fraction = if (hasDeterminateProgress) {
-            (progress.currentPage.toFloat() / progress.totalPages.toFloat()).coerceIn(0f, 1f)
-        } else 0f
-        AlertDialog(
-            onDismissRequest = {},
-            containerColor = CasheroTheme.colors.card,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    text = "Parsing bank statement",
-                    fontWeight = FontWeight.Bold,
-                    color = CasheroTheme.colors.textPrimary,
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (hasDeterminateProgress) {
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            color = CasheroTheme.colors.accent,
-                            trackColor = CasheroTheme.colors.cardAlt,
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                        )
-                        Text(
-                            text = "Page ${progress.currentPage} of ${progress.totalPages} · ${progress.foundTransactions} found",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CasheroTheme.colors.accent,
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            color = CasheroTheme.colors.accent,
-                            trackColor = CasheroTheme.colors.cardAlt,
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                        )
-                    }
-                    Text(
-                        text = statementImportStatus.ifBlank { "Converting PDF statement to structured JSON with AI..." },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CasheroTheme.colors.textSecondary,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { viewModel.cancelPdfImport(keepPartial = false) },
-                    modifier = Modifier.testTag("pdf_import_cancel_btn"),
-                ) {
-                    Text("Cancel", color = CasheroTheme.colors.textSecondary)
-                }
-            },
-            confirmButton = {
-                if (progress.foundTransactions > 0) {
-                    TextButton(
-                        onClick = { viewModel.cancelPdfImport(keepPartial = true) },
-                        modifier = Modifier.testTag("pdf_import_review_partial_btn"),
-                    ) {
-                        Text(
-                            "Stop & review (${progress.foundTransactions})",
-                            color = CasheroTheme.colors.accent,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            },
+    activeImportJob?.takeIf { it.isActive && !it.isHidden }?.let { job ->
+        org.cashero.ai.ui.components.StatementImportProgressDialog(
+            job = job,
+            onHide = { viewModel.hideStatementImportModal() },
+            onStopAndReview = { viewModel.stopStatementImportAndReview() },
+            onCancel = { viewModel.cancelStatementImport() },
         )
     }
 
@@ -1126,6 +1086,9 @@ fun MainAppScaffold(
             onAskIntelClassify = { prompt ->
                 viewModel.dismissCsvImportPreview()
                 askIntelWithPrompt(prompt)
+            },
+            onRetryFailedChunks = preview.sourceJobId?.takeIf { preview.failedChunkCount > 0 }?.let { jobId ->
+                { viewModel.retryFailedStatementImport(jobId) }
             },
             onConfirm = { viewModel.confirmPendingCsvImport() },
             onDismiss = { viewModel.dismissCsvImportPreview() },

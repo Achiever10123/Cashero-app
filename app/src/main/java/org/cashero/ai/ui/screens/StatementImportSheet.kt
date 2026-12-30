@@ -81,6 +81,7 @@ fun StatementImportSheet(
     onUpdateCreditClassification: (String, CreditClassification) -> Unit,
     onUpdateCreditSourceName: (String, String) -> Unit = { _, _ -> },
     onAskIntelClassify: (String) -> Unit,
+    onRetryFailedChunks: (() -> Unit)? = null,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -280,7 +281,37 @@ fun StatementImportSheet(
                 }
             }
 
-            if (preview.errorCount > 0) {
+            if (preview.warningMessage.isNotBlank()) {
+                CodexHintBox(
+                    text = preview.warningMessage,
+                    isWarning = true,
+                    icon = Icons.Rounded.WarningAmber,
+                )
+            }
+
+            if (preview.failedChunkCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CodexHintBox(
+                        text = "${preview.failedChunkCount} chunk(s) could not be read. Extracted rows are safe.",
+                        isWarning = true,
+                        icon = Icons.Rounded.WarningAmber,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onRetryFailedChunks != null) {
+                        CodexSoftButton(
+                            text = "Retry",
+                            onClick = onRetryFailedChunks,
+                            modifier = Modifier.testTag("statement_retry_failed_chunks_btn"),
+                        )
+                    }
+                }
+            }
+
+            if (preview.errorCount > 0 && preview.failedChunkCount == 0) {
                 CodexHintBox(
                     text = "${preview.errorCount} row(s) could not be read: ${preview.sampleErrors.firstOrNull().orEmpty()}",
                     isWarning = true,
