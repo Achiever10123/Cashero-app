@@ -178,7 +178,7 @@ fun DashboardScreen(
                         CodexLineRow(
                             icon = Icons.Rounded.UploadFile,
                             title = "1. Import a bank statement",
-                            subtitle = "Upload PDF bank statement & review credits",
+                            subtitle = "PDF, images, CSV, TSV, JSON, OFX, QFX, XLSX, or backup",
                             badgeTone = CodexBadgeTone.MINT,
                             showChevron = true,
                             showDividerBelow = true,
@@ -374,13 +374,13 @@ fun DashboardScreen(
                         color = CasheroTheme.colors.textPrimary,
                     )
                     Text(
-                        text = "Import a PDF bank statement to analyze spending and credit streams with AI, or log an expense manually.",
+                        text = "Import a bank statement (PDF, images, CSV, TSV, JSON, OFX, QFX, XLSX) or a Cashero backup JSON, or log an expense manually.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = CasheroTheme.colors.textSecondary,
                     )
                 }
                 CodexPrimaryButton(
-                    text = "Import bank statement (PDF)",
+                    text = "Import bank statement",
                     icon = Icons.Rounded.UploadFile,
                     onClick = onImportCsv,
                     modifier = Modifier.testTag("home_empty_import_csv"),

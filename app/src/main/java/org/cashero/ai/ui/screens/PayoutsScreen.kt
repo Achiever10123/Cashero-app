@@ -312,7 +312,7 @@ fun PayoutsScreen(
                         color = c.textPrimary,
                     )
                     Text(
-                        text = "Import a PDF bank statement or add income streams above to calculate each month's payout total.",
+                        text = "Import a bank statement (PDF, images, CSV, TSV, JSON, OFX, QFX, or XLSX) or add income streams above to calculate each month's payout total.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                     )

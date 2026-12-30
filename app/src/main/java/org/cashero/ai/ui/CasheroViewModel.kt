@@ -45,8 +45,6 @@ import org.cashero.ai.data.GUEST_USER_ID
 import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.MergePreferenceChoice
 import org.cashero.ai.data.NotificationHelper
-import org.cashero.ai.data.PdfImportProgress
-import org.cashero.ai.data.PdfStatementParser
 import org.cashero.ai.data.PendingGuestMergePreview
 import org.cashero.ai.data.PendingSyncOp
 import org.cashero.ai.data.PreferencesRepository
@@ -209,18 +207,12 @@ class CasheroViewModel(
     val pendingRestore: StateFlow<PendingRestoreState?> = _pendingRestore
     private val _pendingCsvImport = MutableStateFlow<PendingCsvImportState?>(null)
     val pendingCsvImport: StateFlow<PendingCsvImportState?> = _pendingCsvImport
-    private val _statementImportLoading = MutableStateFlow(false)
-    val statementImportLoading: StateFlow<Boolean> = _statementImportLoading
-    private val _statementImportStatus = MutableStateFlow("")
-    val statementImportStatus: StateFlow<String> = _statementImportStatus
-    private val _statementImportProgress = MutableStateFlow(PdfImportProgress(""))
-    val statementImportProgress: StateFlow<PdfImportProgress> = _statementImportProgress
     private val _pendingGuestMergePreview = MutableStateFlow<PendingGuestMergePreview?>(null)
     val pendingGuestMergePreview: StateFlow<PendingGuestMergePreview?> = _pendingGuestMergePreview
     private val _pendingSyncCount = MutableStateFlow(0)
     val pendingSyncCount: StateFlow<Int> = _pendingSyncCount
     private val importStore: org.cashero.ai.data.StatementImportStore = org.cashero.ai.data.StatementImportStore(
-        dao = (appContext as org.cashero.ai.CasheroApplication).database.workspaceDao(),
+        dao = org.cashero.ai.data.CasheroDatabase.getInstance(appContext).workspaceDao(),
         appContext = appContext,
     )
     private val _activeImportJob = MutableStateFlow<org.cashero.ai.domain.StatementImportJob?>(null)
@@ -236,8 +228,6 @@ class CasheroViewModel(
     private var syncJob: Job? = null
     private var adminJob: Job? = null
     private var updateDownloadJob: Job? = null
-    private var pdfImportJob: Job? = null
-    private var partialPdfResult: CsvImportResult? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var initialSyncHandled = false
     private var pendingGuestMerge: WorkspaceData? = null
@@ -250,6 +240,12 @@ class CasheroViewModel(
 
     private val _undoDeleteEvents = MutableSharedFlow<Expense>(extraBufferCapacity = 4)
     val undoDeleteEvents = _undoDeleteEvents.asSharedFlow()
+
+    // Declared before init so background collectors never observe an uninitialized null Flow reference.
+    private val workspaceFlow = preferences.settings
+        .map { it.demoMode }
+        .distinctUntilChanged()
+        .flatMapLatest { isDemo -> repository.observeWorkspace(isDemo) }
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -802,11 +798,6 @@ class CasheroViewModel(
                 .onFailure { emitMessage(it.message ?: "Failed to delete feedback.") }
         }
     }
-
-    private val workspaceFlow = preferences.settings
-        .map { it.demoMode }
-        .distinctUntilChanged()
-        .flatMapLatest { isDemo -> repository.observeWorkspace(isDemo) }
 
     private val aiAndSyncFlow = combine(
         _syncStatus,

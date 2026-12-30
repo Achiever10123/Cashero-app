@@ -70,7 +70,7 @@ private data class FaqItem(
 private val HELP_FAQS = listOf(
     FaqItem(
         "How do I import a bank statement?",
-        "Tap Import bank statement during setup or Import statement inside History. Pick a PDF bank statement (CSV also works). For large or multi-page PDFs, AI converts the statement into structured JSON in batches so you can review debits, duplicates, and incoming credits before saving."
+        "Tap Import bank statement during setup or inside History. Supported formats include PDF (up to 100 pages / 75 MB), statement images (JPG/PNG), CSV, TSV, TXT, JSON, OFX, QFX, XLSX, and full Cashero backup JSON (automatically routed to restore preview). Legacy binary .xls files should be re-exported as .xlsx or .csv. Large files split into parallel chunks with an estimated time remaining and a Hide button so parsing continues in the background even if you close the app, notifying you when transactions are ready to review."
     ),
     FaqItem(
         "How are incoming transactions and credits handled?",
