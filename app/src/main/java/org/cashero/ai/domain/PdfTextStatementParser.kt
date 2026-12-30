@@ -14,6 +14,11 @@ data class LocalPdfParseResult(
     val isLikelyNonTransactionPage: Boolean,
 )
 
+data class StatementReportedTotals(
+    val totalDebitsMinor: Long? = null,
+    val totalCreditsMinor: Long? = null,
+)
+
 /**
  * Fast, pure-Kotlin parser for selectable text extracted from digital bank statement PDFs.
  * Used as Tier 1 of the hybrid import pipeline before falling back to text-only AI (Tier 2)
@@ -307,6 +312,54 @@ object PdfTextStatementParser {
             isConfident = isConfident,
             isLikelyNonTransactionPage = isLikelyNonTx,
         )
+    }
+
+    /**
+     * Scans extracted statement text (summary/first/last pages) for explicitly printed
+     * Total Debits / Total Withdrawals / Total Money Out and Total Credits / Total Deposits / Total Money In.
+     */
+    fun extractStatementTotals(
+        pagesText: List<String>,
+        currency: String,
+    ): StatementReportedTotals {
+        var totalDebits: Long? = null
+        var totalCredits: Long? = null
+        val debitLabelRegex = Regex(
+            """\b(total\s+(?:debits?|withdrawals?|money\s+out|outflows?|paid\s+out)|debit\s+total)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        val creditLabelRegex = Regex(
+            """\b(total\s+(?:credits?|deposits?|lodgements?|money\s+in|inflows?|paid\s+in)|credit\s+total)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        for (page in pagesText) {
+            for (rawLine in page.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isBlank()) continue
+                val dMatch = debitLabelRegex.find(line)
+                val cMatch = creditLabelRegex.find(line)
+                if (dMatch == null && cMatch == null) continue
+
+                if (dMatch != null && cMatch != null) {
+                    val afterD = line.substring(dMatch.range.last + 1, if (cMatch.range.first > dMatch.range.last) cMatch.range.first else line.length)
+                    val afterC = line.substring(cMatch.range.last + 1, if (dMatch.range.first > cMatch.range.last) dMatch.range.first else line.length)
+                    if (totalDebits == null) {
+                        totalDebits = extractAmountTokens(afterD, currency).firstOrNull()?.minorAbs
+                    }
+                    if (totalCredits == null) {
+                        totalCredits = extractAmountTokens(afterC, currency).firstOrNull()?.minorAbs
+                    }
+                } else if (dMatch != null && totalDebits == null) {
+                    totalDebits = extractAmountTokens(line.substring(dMatch.range.last + 1), currency).firstOrNull()?.minorAbs
+                } else if (cMatch != null && totalCredits == null) {
+                    totalCredits = extractAmountTokens(line.substring(cMatch.range.last + 1), currency).firstOrNull()?.minorAbs
+                }
+                if (totalDebits != null && totalCredits != null) break
+            }
+            if (totalDebits != null && totalCredits != null) break
+        }
+        return StatementReportedTotals(totalDebitsMinor = totalDebits, totalCreditsMinor = totalCredits)
     }
 
     /**

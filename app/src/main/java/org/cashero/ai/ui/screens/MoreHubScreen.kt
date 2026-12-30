@@ -12,6 +12,7 @@ import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Work
@@ -38,6 +39,7 @@ enum class SubDestination(val title: String) {
     PAYOUTS("Monthly income"),
     PROFILE("Profile & security"),
     SETTINGS("Settings"),
+    IMPORT_HISTORY("Import history & rules"),
     HELP("Help & legal"),
     NOTIFICATIONS("Notifications"),
     ADMIN_PANEL("Admin panel"),
@@ -129,6 +131,16 @@ fun MoreHubScreen(
                 icon = Icons.Rounded.Settings,
                 badgeTone = CodexBadgeTone.MINT,
                 testTag = "more_settings",
+            )
+        )
+        add(
+            SimpleHubItem(
+                destination = SubDestination.IMPORT_HISTORY,
+                title = "Import history & rules",
+                subtitle = "Undo past imports and edit sender rules",
+                icon = Icons.Rounded.History,
+                badgeTone = CodexBadgeTone.LAVENDER,
+                testTag = "more_import_history",
             )
         )
         add(

@@ -142,4 +142,32 @@ class PdfTextStatementParserTest {
         assertTrue(pair!!.first.isNotBlank())
         assertTrue(pair.second.isNotBlank())
     }
+
+    @Test
+    fun extractStatementTotals_readsCombinedAndSeparateSummaryLines() {
+        val combinedPage = """
+            Statement Summary
+            Total Debits: $1,245.67   Total Credits: $3,500.00
+        """.trimIndent()
+        val combined = PdfTextStatementParser.extractStatementTotals(listOf(combinedPage), "USD")
+        assertEquals(124_567L, combined.totalDebitsMinor)
+        assertEquals(350_000L, combined.totalCreditsMinor)
+
+        val separatePages = listOf(
+            "Opening Balance: ₦50,000.00",
+            "Total Withdrawals: ₦18,250.50\nTotal Lodgements: ₦95,000.00\nClosing Balance: ₦126,749.50",
+        )
+        val separate = PdfTextStatementParser.extractStatementTotals(separatePages, "NGN")
+        assertEquals(1_825_050L, separate.totalDebitsMinor)
+        assertEquals(9_500_000L, separate.totalCreditsMinor)
+    }
+
+    @Test
+    fun extractStatementTotals_returnsNullWhenAbsent() {
+        val page = "01/02/2026 COFFEE SHOP 4.50 995.50"
+        val result = PdfTextStatementParser.extractStatementTotals(listOf(page), "USD")
+        assertEquals(null, result.totalDebitsMinor)
+        assertEquals(null, result.totalCreditsMinor)
+    }
 }
+

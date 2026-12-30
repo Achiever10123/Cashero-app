@@ -104,6 +104,8 @@ data class StatementImportJob(
     val warningMessage: String = "",
     val errorMessage: String = "",
     val parseSummary: String = "",
+    val reportedTotalDebitsMinor: Long? = null,
+    val reportedTotalCreditsMinor: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -181,6 +183,8 @@ data class StatementReviewQueueItem(
     val errors: List<String> = emptyList(),
     val failedChunkCount: Int = 0,
     val warningMessage: String = "",
+    val reportedTotalDebitsMinor: Long? = null,
+    val reportedTotalCreditsMinor: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     val totalTransactions: Int get() = expenses.size + credits.size

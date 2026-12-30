@@ -136,6 +136,7 @@ import org.cashero.ai.ui.screens.FreelancerScreen
 import org.cashero.ai.ui.screens.GoalsScreen
 import org.cashero.ai.ui.screens.HelpScreen
 import org.cashero.ai.ui.screens.HistoryScreen
+import org.cashero.ai.ui.screens.ImportSettingsScreen
 import org.cashero.ai.ui.screens.InsightsScreen
 import org.cashero.ai.ui.screens.IntelligenceScreen
 import org.cashero.ai.ui.screens.MoreHubScreen
@@ -177,6 +178,8 @@ fun MainAppScaffold(
     viewModel: CasheroViewModel,
     launchAction: String? = null,
     onLaunchActionHandled: () -> Unit = {},
+    sharedImportUris: List<Uri> = emptyList(),
+    onSharedImportUrisHandled: () -> Unit = {},
     onRequestSignIn: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -203,6 +206,9 @@ fun MainAppScaffold(
     val activeImportJob by viewModel.activeImportJob.collectAsStateWithLifecycle()
     val statementReviewQueue by viewModel.statementReviewQueue.collectAsStateWithLifecycle()
     val lastImportBatch by viewModel.lastImportBatch.collectAsStateWithLifecycle()
+    val pendingLockedPdf by viewModel.pendingLockedPdf.collectAsStateWithLifecycle()
+    val importHistory by viewModel.importHistory.collectAsStateWithLifecycle()
+    val savedSenderRules by viewModel.savedSenderRules.collectAsStateWithLifecycle()
     val pendingGuestMergePreview by viewModel.pendingGuestMergePreview.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     var launchStatementAfterOnboarding by remember { mutableStateOf(false) }
@@ -277,6 +283,14 @@ fun MainAppScaffold(
             }
         }
         onLaunchActionHandled()
+    }
+
+    LaunchedEffect(sharedImportUris, state.isLoaded, state.isUnlocked, state.settings.onboardingComplete) {
+        if (sharedImportUris.isEmpty() || !state.isLoaded || !state.isUnlocked || !state.settings.onboardingComplete) {
+            return@LaunchedEffect
+        }
+        viewModel.importStatementUris(sharedImportUris)
+        onSharedImportUrisHandled()
     }
 
     // Universal multi-format picker: PDF, images (JPG/PNG), CSV, TSV, TXT, JSON, OFX, QFX, XLSX/XLS, and Cashero Backup JSON
@@ -794,6 +808,16 @@ fun MainAppScaffold(
                                         onSetAutoUpdateEnabled = { viewModel.setAutoUpdateEnabled(it) },
                                         onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                                     )
+                                    SubDestination.IMPORT_HISTORY -> ImportSettingsScreen(
+                                        importHistory = importHistory,
+                                        senderRules = savedSenderRules,
+                                        onRemoveHistoryBatch = { viewModel.deleteImportHistoryBatch(it) },
+                                        onUpdateSenderRule = { key, cls, name ->
+                                            viewModel.updateSavedSenderRule(key, cls, name)
+                                        },
+                                        onDeleteSenderRule = { viewModel.deleteSavedSenderRule(it) },
+                                        onClearAllSenderRules = { viewModel.clearAllSavedSenderRules() },
+                                    )
                                     SubDestination.HELP -> HelpScreen(
                                         isGuest = state.isGuest,
                                         onRequestSignIn = onRequestSignIn,
@@ -1063,11 +1087,31 @@ fun MainAppScaffold(
     }
 
     activeImportJob?.takeIf { it.isActive && !it.isHidden }?.let { job ->
-        org.cashero.ai.ui.components.StatementImportProgressDialog(
-            job = job,
-            onHide = { viewModel.hideStatementImportModal() },
-            onStopAndReview = { viewModel.stopStatementImportAndReview() },
-            onCancel = { viewModel.cancelStatementImport() },
+        var showImportDialog by remember(job.jobId) {
+            mutableStateOf(System.currentTimeMillis() - job.createdAt >= 800L)
+        }
+        LaunchedEffect(job.jobId) {
+            if (!showImportDialog) {
+                val waitMs = (800L - (System.currentTimeMillis() - job.createdAt)).coerceAtLeast(0L)
+                kotlinx.coroutines.delay(waitMs)
+                showImportDialog = true
+            }
+        }
+        if (showImportDialog) {
+            org.cashero.ai.ui.components.StatementImportProgressDialog(
+                job = job,
+                onHide = { viewModel.hideStatementImportModal() },
+                onStopAndReview = { viewModel.stopStatementImportAndReview() },
+                onCancel = { viewModel.cancelStatementImport() },
+            )
+        }
+    }
+
+    pendingLockedPdf?.let { prompt ->
+        org.cashero.ai.ui.components.LockedPdfPasswordDialog(
+            prompt = prompt,
+            onUnlock = { password -> viewModel.unlockAndStartLockedPdf(password) },
+            onCancel = { viewModel.cancelLockedPdfPrompt() },
         )
     }
 
@@ -1088,6 +1132,9 @@ fun MainAppScaffold(
             onToggleExpenseIncluded = { viewModel.toggleCsvExpenseIncluded(it) },
             onSetExpensesIncluded = { ids, included -> viewModel.setCsvExpensesIncludedByIds(ids, included) },
             onUpdateExpenseCategory = { id, cat -> viewModel.updateCsvExpenseCategory(id, cat) },
+            onUpdateExpenseDetails = { id, note, amountMinor, cat ->
+                viewModel.updateCsvExpenseDetails(id, note, amountMinor, cat)
+            },
             onUpdateCreditClassification = { id, cls -> viewModel.updateCsvCreditClassification(id, cls) },
             onUpdateCreditSourceName = { id, name -> viewModel.updateCsvCreditSourceName(id, name) },
             onSetAllCreditsClassification = { cls -> viewModel.setAllCsvCreditsClassification(cls) },

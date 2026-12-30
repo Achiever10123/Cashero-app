@@ -23,38 +23,52 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TableChart
-import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.cashero.ai.domain.ImportEtaEstimator
 import org.cashero.ai.domain.LastImportBatch
+import org.cashero.ai.domain.PendingLockedPdfPrompt
 import org.cashero.ai.domain.StatementFileFormat
 import org.cashero.ai.domain.StatementImportJob
 import org.cashero.ai.domain.StatementReviewQueueItem
@@ -119,7 +133,7 @@ fun StatementImportProgressDialog(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Parsing bank statement",
+                        text = "Importing statement",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = c.textPrimary,
@@ -226,13 +240,13 @@ fun StatementImportProgressDialog(
                 }
 
                 Text(
-                    text = job.statusMessage.ifBlank { "Preparing your statement..." },
+                    text = job.statusMessage.ifBlank { "Preparing file..." },
                     style = MaterialTheme.typography.bodySmall,
                     color = c.textSecondary,
                 )
 
                 Text(
-                    text = "You can hide this window or close the app. Parsing keeps going in the background and notifies you when ready.",
+                    text = "You can hide this window or close the app. This keeps running in the background and notifies you when ready.",
                     style = MaterialTheme.typography.labelSmall,
                     color = c.textSecondary.copy(alpha = 0.85f),
                 )
@@ -505,7 +519,7 @@ fun StatementUndoImportBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Undo,
+                    imageVector = Icons.AutoMirrored.Rounded.Undo,
                     contentDescription = null,
                     tint = c.accent,
                     modifier = Modifier.size(20.dp),
@@ -550,3 +564,152 @@ fun StatementUndoImportBanner(
         }
     }
 }
+
+@Composable
+fun LockedPdfPasswordDialog(
+    prompt: PendingLockedPdfPrompt,
+    onUnlock: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val c = CasheroTheme.colors
+    var password by remember(prompt.jobId) { mutableStateOf("") }
+    var showPassword by remember(prompt.jobId) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!prompt.isUnlocking) onCancel() },
+        containerColor = c.card,
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.widthIn(max = 460.dp),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = c.accent.copy(alpha = 0.14f),
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Locked PDF",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textPrimary,
+                    )
+                    Text(
+                        text = prompt.fileName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Enter the password to read this statement. Your password is used only in memory and never saved.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("PDF password") },
+                    singleLine = true,
+                    enabled = !prompt.isUnlocking,
+                    isError = prompt.errorMessage.isNotBlank(),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (password.isNotEmpty() && !prompt.isUnlocking) {
+                                onUnlock(password)
+                            }
+                        }
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier = Modifier.testTag("locked_pdf_toggle_visibility_btn"),
+                        ) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("locked_pdf_password_input"),
+                )
+                if (prompt.errorMessage.isNotBlank()) {
+                    Text(
+                        text = prompt.errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.red,
+                        modifier = Modifier.testTag("locked_pdf_error_text"),
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onCancel,
+                enabled = !prompt.isUnlocking,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("locked_pdf_cancel_btn"),
+            ) {
+                Text("Cancel", color = c.textSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onUnlock(password) },
+                enabled = password.isNotEmpty() && !prompt.isUnlocking,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = c.accent,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("locked_pdf_unlock_btn"),
+            ) {
+                if (prompt.isUnlocking) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Unlocking", fontWeight = FontWeight.Bold)
+                } else {
+                    Text("Unlock & import", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+    )
+}
+

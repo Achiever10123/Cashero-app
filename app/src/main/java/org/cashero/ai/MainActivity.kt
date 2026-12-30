@@ -1,7 +1,9 @@
 package org.cashero.ai
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import androidx.core.content.IntentCompat
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,6 +47,7 @@ class MainActivity : FragmentActivity() {
     private var pausedAtMillis = 0L
     private var activeViewModel: CasheroViewModel? = null
     private val launchActionFlow = MutableStateFlow<String?>(null)
+    private val sharedUrisFlow = MutableStateFlow<List<Uri>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,6 +69,7 @@ class MainActivity : FragmentActivity() {
                 initialValue = null
             )
             val launchAction by launchActionFlow.collectAsStateWithLifecycle()
+            val sharedUris by sharedUrisFlow.collectAsStateWithLifecycle()
             var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
             var showSignInOverlay by remember { mutableStateOf(false) }
             var unlockedForNewPinSession by remember { mutableStateOf(false) }
@@ -172,6 +176,8 @@ class MainActivity : FragmentActivity() {
                                 viewModel = vm,
                                 launchAction = launchAction,
                                 onLaunchActionHandled = { launchActionFlow.value = null },
+                                sharedImportUris = sharedUris,
+                                onSharedImportUrisHandled = { sharedUrisFlow.value = emptyList() },
                                 onRequestSignIn = { showSignInOverlay = true },
                             )
                         }
@@ -192,8 +198,24 @@ class MainActivity : FragmentActivity() {
 
     private fun captureLaunchAction(intent: Intent?) {
         val action = intent?.action ?: return
-        if (action.startsWith("org.cashero.ai.ACTION_")) {
-            launchActionFlow.value = action
+        when {
+            action.startsWith("org.cashero.ai.ACTION_") -> {
+                launchActionFlow.value = action
+            }
+            action == Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (uri != null) {
+                    sharedUrisFlow.value = listOf(uri)
+                }
+            }
+            action == Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.filterNotNull()
+                    .orEmpty()
+                if (uris.isNotEmpty()) {
+                    sharedUrisFlow.value = uris
+                }
+            }
         }
     }
 

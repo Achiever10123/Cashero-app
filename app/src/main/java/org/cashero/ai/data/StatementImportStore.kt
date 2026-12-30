@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.cashero.ai.domain.ImportChunkResultPayload
+import org.cashero.ai.domain.ImportHistoryBatch
 import org.cashero.ai.domain.SavedSenderRule
 import org.cashero.ai.domain.StatementImportAnalyzer
 import org.cashero.ai.domain.StatementImportJob
@@ -244,5 +245,56 @@ class StatementImportStore(
                 updatedAt = System.currentTimeMillis(),
             )
         )
+    }
+
+    fun observeSenderRules(userId: String): Flow<List<SavedSenderRule>> =
+        dao.observeCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
+            .map { entities ->
+                val raw = entities.firstOrNull { it.recordId == senderRulesKey() }?.payloadJson
+                    ?: return@map emptyList()
+                runCatching { json.decodeFromString<List<SavedSenderRule>>(raw) }
+                    .getOrDefault(emptyList())
+                    .sortedByDescending { it.updatedAt }
+            }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+
+    private fun importHistoryKey(batchId: String): String = "history|$batchId"
+
+    fun observeImportHistory(userId: String): Flow<List<ImportHistoryBatch>> =
+        dao.observeCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
+            .map { entities ->
+                entities.filter { it.recordId.startsWith("history|") }
+                    .mapNotNull { runCatching { json.decodeFromString<ImportHistoryBatch>(it.payloadJson) }.getOrNull() }
+                    .sortedByDescending { it.savedAtMs }
+            }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+
+    suspend fun saveImportHistoryBatch(userId: String, batch: ImportHistoryBatch) {
+        val user = safeUser(userId)
+        dao.upsertRecord(
+            WorkspaceRecordEntity(
+                userId = user,
+                collection = RecordCollections.STATEMENT_IMPORT_JOBS,
+                recordId = importHistoryKey(batch.batchId),
+                isDemo = false,
+                payloadJson = json.encodeToString(batch),
+                updatedAt = batch.savedAtMs,
+            )
+        )
+        // Cap history to 50 most recent batches
+        val all = dao.getRecordsByCollection(user, RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
+            .filter { it.recordId.startsWith("history|") }
+            .sortedByDescending { it.updatedAt }
+        if (all.size > 50) {
+            all.drop(50).forEach {
+                dao.deleteRecord(user, RecordCollections.STATEMENT_IMPORT_JOBS, it.recordId, false)
+            }
+        }
+    }
+
+    suspend fun deleteImportHistoryBatch(userId: String, batchId: String) {
+        dao.deleteRecord(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, importHistoryKey(batchId), false)
     }
 }

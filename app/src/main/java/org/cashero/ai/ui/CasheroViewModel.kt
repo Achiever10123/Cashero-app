@@ -117,6 +117,9 @@ data class PendingCsvImportState(
     val duplicateCreditCount: Int = 0,
     val pairedTransferCount: Int = 0,
     val pairedRefundCount: Int = 0,
+    val reportedTotalDebitsMinor: Long? = null,
+    val reportedTotalCreditsMinor: Long? = null,
+    val sourceFileName: String = "",
 )
 
 data class CasheroUiState(
@@ -224,6 +227,12 @@ class CasheroViewModel(
     val statementReviewQueue: StateFlow<List<org.cashero.ai.domain.StatementReviewQueueItem>> = _statementReviewQueue
     private val _lastImportBatch = MutableStateFlow<org.cashero.ai.domain.LastImportBatch?>(null)
     val lastImportBatch: StateFlow<org.cashero.ai.domain.LastImportBatch?> = _lastImportBatch
+    private val _pendingLockedPdf = MutableStateFlow<org.cashero.ai.domain.PendingLockedPdfPrompt?>(null)
+    val pendingLockedPdf: StateFlow<org.cashero.ai.domain.PendingLockedPdfPrompt?> = _pendingLockedPdf
+    private val _importHistory = MutableStateFlow<List<org.cashero.ai.domain.ImportHistoryBatch>>(emptyList())
+    val importHistory: StateFlow<List<org.cashero.ai.domain.ImportHistoryBatch>> = _importHistory
+    private val _savedSenderRules = MutableStateFlow<List<org.cashero.ai.domain.SavedSenderRule>>(emptyList())
+    val savedSenderRules: StateFlow<List<org.cashero.ai.domain.SavedSenderRule>> = _savedSenderRules
     private var lastObservedJobId: String? = null
     private var lastObservedJobStatus: org.cashero.ai.domain.StatementImportStatus? = null
     private val recurringLogInFlight = mutableSetOf<String>()
@@ -357,6 +366,16 @@ class CasheroViewModel(
         viewModelScope.launch {
             importStore.observeReviewQueue(userId).collect { items ->
                 _statementReviewQueue.value = items
+            }
+        }
+        viewModelScope.launch {
+            importStore.observeImportHistory(userId).collect { batches ->
+                _importHistory.value = batches
+            }
+        }
+        viewModelScope.launch {
+            importStore.observeSenderRules(userId).collect { rules ->
+                _savedSenderRules.value = rules
             }
         }
         refreshDailyQuote()
@@ -2606,6 +2625,18 @@ class CasheroViewModel(
                     "${stagedFiles.size} statement images"
                 } else displayName
 
+                if (detected == org.cashero.ai.domain.StatementFileFormat.PDF &&
+                    org.cashero.ai.data.PdfTextExtractor.isPdfEncrypted(appContext, firstFile)
+                ) {
+                    _pendingLockedPdf.value = org.cashero.ai.domain.PendingLockedPdfPrompt(
+                        jobId = jobId,
+                        fileName = labelName,
+                        stagedPath = firstFile.absolutePath,
+                        totalBytes = totalBytes,
+                    )
+                    return@launch
+                }
+
                 val job = org.cashero.ai.domain.StatementImportJob(
                     jobId = jobId,
                     fileName = labelName,
@@ -2628,6 +2659,61 @@ class CasheroViewModel(
                 Log.e("CasheroViewModel", "Failed to stage statement import", e)
                 emitMessage("Could not start statement import: ${e.message.orEmpty().ifBlank { "error" }}")
             }
+        }
+    }
+
+    fun unlockAndStartLockedPdf(password: String) {
+        val prompt = _pendingLockedPdf.value ?: return
+        if (prompt.isUnlocking || password.isEmpty()) return
+        _pendingLockedPdf.value = prompt.copy(isUnlocking = true, errorMessage = "")
+        viewModelScope.launch(Dispatchers.IO) {
+            val lockedFile = java.io.File(prompt.stagedPath)
+            if (!lockedFile.exists()) {
+                _pendingLockedPdf.value = null
+                importStore.cleanupStagedFilesOnly(prompt.jobId)
+                emitMessage("Staged PDF is no longer available. Please select the file again.")
+                return@launch
+            }
+            val unlockedFile = java.io.File(lockedFile.parentFile, "part_0_unlocked.pdf")
+            val unlockRes = org.cashero.ai.data.PdfTextExtractor.unlockPdfToFile(
+                context = appContext,
+                sourceFile = lockedFile,
+                password = password,
+                destFile = unlockedFile,
+            )
+            if (unlockRes.isFailure || !unlockedFile.exists() || unlockedFile.length() <= 0L) {
+                runCatching { unlockedFile.delete() }
+                _pendingLockedPdf.value = prompt.copy(
+                    isUnlocking = false,
+                    errorMessage = "Wrong password. Try again.",
+                )
+                return@launch
+            }
+            // Delete the encrypted copy immediately and never persist the password.
+            runCatching { lockedFile.delete() }
+            _pendingLockedPdf.value = null
+            val job = org.cashero.ai.domain.StatementImportJob(
+                jobId = prompt.jobId,
+                fileName = prompt.fileName,
+                format = org.cashero.ai.domain.StatementFileFormat.PDF,
+                currency = currency(),
+                totalBytes = unlockedFile.length(),
+                stagedPaths = listOf(unlockedFile.absolutePath),
+                status = org.cashero.ai.domain.StatementImportStatus.PREPARING,
+                statusMessage = "Queued PDF import...",
+            )
+            importStore.saveJob(userId, job)
+            lastObservedJobId = prompt.jobId
+            lastObservedJobStatus = org.cashero.ai.domain.StatementImportStatus.PREPARING
+            org.cashero.ai.work.StatementImportWorker.enqueue(appContext, userId, prompt.jobId)
+        }
+    }
+
+    fun cancelLockedPdfPrompt() {
+        val prompt = _pendingLockedPdf.value ?: return
+        _pendingLockedPdf.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            importStore.cleanupStagedFilesOnly(prompt.jobId)
         }
     }
 
@@ -2694,6 +2780,9 @@ class CasheroViewModel(
                 sourceJobId = item.jobId,
                 failedChunkCount = item.failedChunkCount,
                 warningMessage = item.warningMessage,
+                reportedTotalDebitsMinor = item.reportedTotalDebitsMinor,
+                reportedTotalCreditsMinor = item.reportedTotalCreditsMinor,
+                sourceFileName = item.fileName,
             )
         }
     }
@@ -2765,6 +2854,9 @@ class CasheroViewModel(
         sourceJobId: String? = null,
         failedChunkCount: Int = 0,
         warningMessage: String = "",
+        reportedTotalDebitsMinor: Long? = null,
+        reportedTotalCreditsMinor: Long? = null,
+        sourceFileName: String = "",
     ) {
         val savedRules = runCatching { importStore.getSenderRules(userId) }.getOrDefault(emptyMap())
         val analyzed = org.cashero.ai.domain.StatementImportAnalyzer.analyze(
@@ -2790,6 +2882,9 @@ class CasheroViewModel(
             duplicateCreditCount = analyzed.duplicateCreditCount,
             pairedTransferCount = analyzed.pairedTransferCount,
             pairedRefundCount = analyzed.pairedRefundCount,
+            reportedTotalDebitsMinor = reportedTotalDebitsMinor,
+            reportedTotalCreditsMinor = reportedTotalCreditsMinor,
+            sourceFileName = sourceFileName,
         )
     }
 
@@ -2823,6 +2918,34 @@ class CasheroViewModel(
             if (item.id == expenseId) {
                 item.copy(
                     expense = item.expense.copy(category = normalized),
+                    isUncertainCategory = false,
+                )
+            } else item
+        }
+        _pendingCsvImport.value = current.copy(
+            expenseDrafts = updated,
+            toAdd = updated.filter { it.included }.map { it.expense },
+        )
+    }
+
+    fun updateCsvExpenseDetails(
+        expenseId: String,
+        note: String,
+        amountMinor: Long,
+        categoryLabel: String,
+    ) {
+        if (amountMinor <= 0L) return
+        val current = _pendingCsvImport.value ?: return
+        val normalizedCat = ExpenseCategory.fromLabel(categoryLabel).label
+        val cleanNote = note.trim().take(300)
+        val updated = current.expenseDrafts.map { item ->
+            if (item.id == expenseId) {
+                item.copy(
+                    expense = item.expense.copy(
+                        note = cleanNote,
+                        amountMinor = amountMinor,
+                        category = normalizedCat,
+                    ),
                     isUncertainCategory = false,
                 )
             } else item
@@ -2922,6 +3045,60 @@ class CasheroViewModel(
         }
     }
 
+    fun deleteImportHistoryBatch(batch: org.cashero.ai.domain.ImportHistoryBatch) {
+        viewModelScope.launch {
+            batch.expenseIds.forEach { id ->
+                repository.deleteExpense(id, isDemo = false)
+                mirrorToCloud(demo = false) { cloudSync.deleteExpense(id) }
+            }
+            batch.incomeRecordIds.forEach { id ->
+                repository.deleteIncomeRecord(id, isDemo = false)
+                mirrorToCloud(demo = false) { cloudSync.deleteIncomeRecord(id) }
+            }
+            batch.createdStreamIds.forEach { id ->
+                repository.deleteIncomeStream(id, isDemo = false)
+                mirrorToCloud(demo = false) { cloudSync.deleteStream(id) }
+            }
+            importStore.deleteImportHistoryBatch(userId, batch.batchId)
+            emitMessage("Removed ${batch.fileName} (${batch.totalCount} transaction(s)).")
+        }
+    }
+
+    fun updateSavedSenderRule(
+        senderKey: String,
+        classification: org.cashero.ai.domain.CreditClassification,
+        sourceName: String,
+    ) {
+        if (senderKey.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val rules = importStore.getSenderRules(userId).toMutableMap()
+            rules[senderKey] = org.cashero.ai.domain.SavedSenderRule(
+                senderKey = senderKey,
+                classification = classification,
+                sourceName = sourceName.take(60),
+                updatedAt = System.currentTimeMillis(),
+            )
+            importStore.saveSenderRules(userId, rules)
+        }
+    }
+
+    fun deleteSavedSenderRule(senderKey: String) {
+        if (senderKey.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val rules = importStore.getSenderRules(userId).toMutableMap()
+            if (rules.remove(senderKey) != null) {
+                importStore.saveSenderRules(userId, rules)
+            }
+        }
+    }
+
+    fun clearAllSavedSenderRules() {
+        viewModelScope.launch(Dispatchers.IO) {
+            importStore.saveSenderRules(userId, emptyMap())
+            emitMessage("Cleared all saved sender rules.")
+        }
+    }
+
     fun confirmPendingCsvImport() {
         val pending = _pendingCsvImport.value ?: return
         _pendingCsvImport.value = null
@@ -2999,11 +3176,28 @@ class CasheroViewModel(
             }
 
             if (savedExpenseIds.isNotEmpty() || savedIncomeIds.isNotEmpty()) {
+                val batchId = pending.sourceJobId ?: FinanceEngine.newId()
+                val now = System.currentTimeMillis()
                 _lastImportBatch.value = org.cashero.ai.domain.LastImportBatch(
                     expenseIds = savedExpenseIds,
                     incomeRecordIds = savedIncomeIds,
                     createdStreamIds = createdStreamIds,
+                    savedAtMs = now,
                 )
+                runCatching {
+                    importStore.saveImportHistoryBatch(
+                        userId,
+                        org.cashero.ai.domain.ImportHistoryBatch(
+                            batchId = batchId,
+                            fileName = pending.sourceFileName.ifBlank { pending.sourceLabel },
+                            sourceLabel = pending.sourceLabel,
+                            expenseIds = savedExpenseIds,
+                            incomeRecordIds = savedIncomeIds,
+                            createdStreamIds = createdStreamIds,
+                            savedAtMs = now,
+                        ),
+                    )
+                }
             }
 
             val skippedDuplicates = pending.expenseDrafts.count { it.isDuplicate && !it.included } +

@@ -322,6 +322,28 @@ data class LastImportBatch(
     val totalCount: Int get() = expenseIds.size + incomeRecordIds.size
 }
 
+data class PendingLockedPdfPrompt(
+    val jobId: String,
+    val fileName: String,
+    val stagedPath: String,
+    val totalBytes: Long,
+    val errorMessage: String = "",
+    val isUnlocking: Boolean = false,
+)
+
+@Serializable
+data class ImportHistoryBatch(
+    val batchId: String,
+    val fileName: String,
+    val sourceLabel: String,
+    val expenseIds: List<String> = emptyList(),
+    val incomeRecordIds: List<String> = emptyList(),
+    val createdStreamIds: List<String> = emptyList(),
+    val savedAtMs: Long = System.currentTimeMillis(),
+) {
+    val totalCount: Int get() = expenseIds.size + incomeRecordIds.size
+}
+
 enum class BudgetPaceStatus(val label: String) {
     UNDER("Under pace"),
     ON_TRACK("On pace"),

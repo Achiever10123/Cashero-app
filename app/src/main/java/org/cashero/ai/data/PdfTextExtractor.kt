@@ -86,4 +86,39 @@ object PdfTextExtractor {
             Log.w(TAG, "Failed to extract selected PDF pages: ${err.message}")
         }
     }
+
+    suspend fun isPdfEncrypted(context: Context, file: File): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureInit(context)
+            PDDocument.load(file).use { doc -> doc.isEncrypted }
+        }.getOrElse { err ->
+            val msg = err.message.orEmpty()
+            msg.contains("password", ignoreCase = true) ||
+                msg.contains("encrypted", ignoreCase = true) ||
+                msg.contains("decrypt", ignoreCase = true)
+        }
+    }
+
+    /**
+     * Unlocks a password-protected PDF into a private temporary file so hybrid text extraction
+     * and Android PdfRenderer can read it without ever storing the user's password.
+     */
+    suspend fun unlockPdfToFile(
+        context: Context,
+        sourceFile: File,
+        password: String,
+        destFile: File,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureInit(context)
+            PDDocument.load(sourceFile, password).use { doc ->
+                doc.isAllSecurityToBeRemoved = true
+                doc.save(destFile)
+            }
+            Unit
+        }.onFailure { err ->
+            runCatching { destFile.delete() }
+            Log.w(TAG, "PDF unlock failed: ${err.javaClass.simpleName}")
+        }
+    }
 }

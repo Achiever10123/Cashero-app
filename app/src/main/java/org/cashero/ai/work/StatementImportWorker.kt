@@ -37,6 +37,7 @@ import org.cashero.ai.domain.StatementFileFormat
 import org.cashero.ai.domain.StatementImportJob
 import org.cashero.ai.domain.StatementImportLimits
 import org.cashero.ai.domain.StatementImportStatus
+import org.cashero.ai.domain.StatementReportedTotals
 import org.cashero.ai.domain.StatementReviewQueueItem
 import java.io.File
 import kotlin.math.min
@@ -113,7 +114,7 @@ class StatementImportWorker(
         val startedAt = System.currentTimeMillis()
         val runningJob = initialJob.copy(
             status = StatementImportStatus.RUNNING,
-            statusMessage = "Parsing ${initialJob.format.label} statement...",
+            statusMessage = "Reading transactions...",
             totalChunks = 1,
             chunks = listOf(
                 ImportChunkState(
@@ -214,12 +215,17 @@ class StatementImportWorker(
                 totalPages = pagesToProcess,
                 parallelism = parallelism,
                 warningMessage = warning,
-                statusMessage = "Scanning $pagesToProcess PDF page(s) locally for instant text...",
+                statusMessage = "Reading $pagesToProcess PDF page(s) locally...",
             ),
         )
 
         val localStartMs = System.currentTimeMillis()
         val extractedPages = PdfTextExtractor.extractPagesText(app, pdfFile, pagesToProcess).getOrNull()
+        val reportedTotals = if (!extractedPages.isNullOrEmpty()) {
+            PdfTextStatementParser.extractStatementTotals(extractedPages, initialJob.currency)
+        } else {
+            StatementReportedTotals()
+        }
 
         val localExpenses = mutableListOf<Expense>()
         val localCredits = mutableListOf<QueuedCreditRow>()
@@ -356,10 +362,12 @@ class StatementImportWorker(
             parallelism = parallelism,
             warningMessage = warning,
             parseSummary = summary,
+            reportedTotalDebitsMinor = reportedTotals.totalDebitsMinor ?: initialJob.reportedTotalDebitsMinor,
+            reportedTotalCreditsMinor = reportedTotals.totalCreditsMinor ?: initialJob.reportedTotalCreditsMinor,
             statusMessage = when {
-                completedCount == chunks.size -> "Fast text read complete ($localTxCount found)"
-                completedCount > 0 -> "Fast text read ${localPageIndices.size}p ($localTxCount found). Checking ${chunks.size - completedCount} AI fallback chunk(s)..."
-                else -> "Processing ${chunks.size} chunk(s) ($summary)..."
+                completedCount == chunks.size -> "Done reading ($localTxCount found)"
+                completedCount > 0 -> "Read ${localPageIndices.size}p locally ($localTxCount found). Analyzing ${chunks.size - completedCount} more section(s)..."
+                else -> "Analyzing ${chunks.size} section(s)..."
             },
         )
         store.saveJob(userId, setupJob)
@@ -539,7 +547,11 @@ class StatementImportWorker(
                             }
                             currentJob = currentJob.copy(
                                 chunks = updatedChunks,
-                                statusMessage = "Parsing ${chunk.label} (${currentJob.completedChunks + currentJob.failedChunks + 1}/${currentJob.totalChunks})...",
+                                statusMessage = if (chunk.mode == ImportChunkMode.IMAGE_AI) {
+                                    "Analyzing scanned ${chunk.label.lowercase()} (${currentJob.completedChunks + currentJob.failedChunks + 1}/${currentJob.totalChunks})..."
+                                } else {
+                                    "Reading ${chunk.label.lowercase()} (${currentJob.completedChunks + currentJob.failedChunks + 1}/${currentJob.totalChunks})..."
+                                },
                             )
                             store.saveJob(userId, currentJob)
                         }
@@ -709,6 +721,8 @@ class StatementImportWorker(
             errors = errors,
             failedChunkCount = if (job.stopAndReviewRequested) 0 else job.failedChunks,
             warningMessage = job.warningMessage,
+            reportedTotalDebitsMinor = job.reportedTotalDebitsMinor,
+            reportedTotalCreditsMinor = job.reportedTotalCreditsMinor,
         )
         store.saveReviewItem(userId, reviewItem)
 
