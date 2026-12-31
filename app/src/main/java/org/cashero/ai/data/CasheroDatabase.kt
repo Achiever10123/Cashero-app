@@ -9,6 +9,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -161,6 +162,18 @@ interface WorkspaceDao {
 
     @Query("DELETE FROM workspace_records WHERE userId = :userId")
     suspend fun clearAllForUser(userId: String)
+
+    @Transaction
+    suspend fun replaceWorkspaceAtomic(
+        userId: String,
+        isDemo: Boolean,
+        records: List<WorkspaceRecordEntity>,
+    ) {
+        clearWorkspace(userId, isDemo)
+        if (records.isNotEmpty()) {
+            upsertAll(records)
+        }
+    }
 }
 
 @Database(

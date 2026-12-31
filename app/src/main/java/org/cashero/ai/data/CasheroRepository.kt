@@ -91,6 +91,22 @@ class CasheroRepository(
         })
     }
 
+    suspend fun commitStatementImportBatch(
+        expenses: List<Expense>,
+        incomeStreams: List<IncomeStream>,
+        incomeRecords: List<IncomeRecord>,
+        isDemo: Boolean,
+    ) {
+        val entities = buildList {
+            expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, isDemo, json.encodeToString(it))) }
+            incomeStreams.forEach { add(entity(RecordCollections.INCOME_STREAMS, it.id, isDemo, json.encodeToString(it))) }
+            incomeRecords.forEach { add(entity(RecordCollections.INCOME_RECORDS, it.id, isDemo, json.encodeToString(it))) }
+        }
+        if (entities.isNotEmpty()) {
+            dao.upsertAll(entities)
+        }
+    }
+
     suspend fun deleteExpense(id: String, isDemo: Boolean) =
         dao.deleteRecord(safeUserId, RecordCollections.EXPENSES, id, isDemo)
 
@@ -161,7 +177,6 @@ class CasheroRepository(
         dao.clearCollection(safeUserId, RecordCollections.NOTIFICATIONS, isDemo)
 
     suspend fun replaceWorkspace(data: WorkspaceData, isDemo: Boolean) {
-        dao.clearWorkspace(safeUserId, isDemo)
         val entities = buildList {
             data.expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, isDemo, json.encodeToString(it))) }
             data.payouts.forEach { add(entity(RecordCollections.PAYOUTS, it.id, isDemo, json.encodeToString(it))) }
@@ -175,7 +190,7 @@ class CasheroRepository(
             data.projects.forEach { add(entity(RecordCollections.PROJECTS, it.id, isDemo, json.encodeToString(it))) }
             data.fundTransactions.forEach { add(entity(RecordCollections.FUND_TRANSACTIONS, it.id, isDemo, json.encodeToString(it))) }
         }
-        if (entities.isNotEmpty()) dao.upsertAll(entities)
+        dao.replaceWorkspaceAtomic(safeUserId, isDemo, entities)
     }
 
     suspend fun restoreFromBackup(backup: CasheroBackup) {
@@ -200,7 +215,6 @@ class CasheroRepository(
     suspend fun replaceSyncedWorkspace(data: WorkspaceData, includeExtrasFromData: Boolean = false) {
         val localMessages = dao.getRecordsByCollection(safeUserId, RecordCollections.ASSISTANT_MESSAGES, isDemo = false)
         val localNotifs = dao.getRecordsByCollection(safeUserId, RecordCollections.NOTIFICATIONS, isDemo = false)
-        dao.clearWorkspace(safeUserId, isDemo = false)
         val entities = buildList {
             data.expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
             data.payouts.forEach { add(entity(RecordCollections.PAYOUTS, it.id, false, json.encodeToString(it))) }
@@ -235,7 +249,7 @@ class CasheroRepository(
                 localNotifs.filter { it.recordId !in dataNotifIds }.forEach { add(it) }
             }
         }
-        if (entities.isNotEmpty()) dao.upsertAll(entities)
+        dao.replaceWorkspaceAtomic(safeUserId, isDemo = false, records = entities)
     }
 
     suspend fun enqueuePendingSyncOp(op: PendingSyncOp) {

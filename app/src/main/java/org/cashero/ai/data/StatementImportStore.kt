@@ -232,6 +232,25 @@ class StatementImportStore(
         }
     }
 
+    /**
+     * Saves worker progress while preserving user-controlled flags (`isHidden`,
+     * `cancelRequested`, `stopAndReviewRequested`) read from the latest persisted row.
+     */
+    suspend fun saveWorkerProgressJob(userId: String, job: StatementImportJob): StatementImportJob {
+        val existing = getJob(userId, job.jobId)
+        val merged = if (existing != null) {
+            job.copy(
+                isHidden = existing.isHidden,
+                cancelRequested = existing.cancelRequested,
+                stopAndReviewRequested = existing.stopAndReviewRequested,
+            )
+        } else {
+            job
+        }
+        saveJob(userId, merged)
+        return merged
+    }
+
     suspend fun getJob(userId: String, jobId: String): StatementImportJob? {
         val entity = importJobDao.getJob(safeUser(userId), jobId) ?: return null
         return runCatching { json.decodeFromString<StatementImportJob>(entity.payloadJson) }.getOrNull()

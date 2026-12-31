@@ -117,21 +117,27 @@ class StatementImportWorker(
         file: File,
     ): Result {
         val startedAt = System.currentTimeMillis()
-        val runningJob = initialJob.copy(
-            status = StatementImportStatus.RUNNING,
-            statusMessage = "Reading transactions...",
-            totalChunks = 1,
-            chunks = listOf(
-                ImportChunkState(
-                    index = 0,
-                    label = "${initialJob.format.label} file",
-                    startIdx = 0,
-                    endIdxExclusive = 1,
-                    status = ImportChunkStatus.RUNNING,
-                )
+        val runningJob = store.saveWorkerProgressJob(
+            userId,
+            initialJob.copy(
+                status = StatementImportStatus.RUNNING,
+                statusMessage = "Reading transactions...",
+                totalChunks = 1,
+                chunks = listOf(
+                    ImportChunkState(
+                        index = 0,
+                        label = "${initialJob.format.label} file",
+                        startIdx = 0,
+                        endIdxExclusive = 1,
+                        status = ImportChunkStatus.RUNNING,
+                    )
+                ),
             ),
         )
-        store.saveJob(userId, runningJob)
+        if (runningJob.cancelRequested) {
+            store.deleteJobArtifacts(userId, initialJob.jobId, deleteReview = false)
+            return Result.success()
+        }
 
         val result = MultiFormatStatementParser.parseFile(file, initialJob.format, initialJob.currency)
         val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(50L)
@@ -375,15 +381,19 @@ class StatementImportWorker(
                 else -> "Analyzing ${chunks.size} section(s)..."
             },
         )
-        store.saveJob(userId, setupJob)
-
-        // All digital pages parsed locally with zero AI calls needed!
-        if (completedCount == chunks.size) {
-            finalizeToReviewQueue(store, userId, setupJob, cleanStagedFiles = true)
+        val persistedSetupJob = store.saveWorkerProgressJob(userId, setupJob)
+        if (persistedSetupJob.cancelRequested) {
+            store.deleteJobArtifacts(userId, initialJob.jobId, deleteReview = false)
             return Result.success()
         }
 
-        return executeHybridPdfChunks(app, store, userId, setupJob, pdfFile, parallelism, geminiAi)
+        // All digital pages parsed locally with zero AI calls needed!
+        if (completedCount == chunks.size) {
+            finalizeToReviewQueue(store, userId, persistedSetupJob, cleanStagedFiles = true)
+            return Result.success()
+        }
+
+        return executeHybridPdfChunks(app, store, userId, persistedSetupJob, pdfFile, parallelism, geminiAi)
     }
 
     private suspend fun executeHybridPdfChunks(
@@ -502,12 +512,16 @@ class StatementImportWorker(
             parallelism = parallelism,
             statusMessage = "Reading ${cappedFiles.size} statement image(s) in ${plannedChunks.size} chunk(s)...",
         )
-        store.saveJob(userId, setupJob)
+        val persistedSetupJob = store.saveWorkerProgressJob(userId, setupJob)
+        if (persistedSetupJob.cancelRequested) {
+            store.deleteJobArtifacts(userId, initialJob.jobId, deleteReview = false)
+            return Result.success()
+        }
 
         return runParallelChunks(
             store = store,
             userId = userId,
-            initialJob = setupJob,
+            initialJob = persistedSetupJob,
             parallelism = parallelism,
         ) { chunk ->
             val slice = cappedFiles.subList(
@@ -613,7 +627,7 @@ class StatementImportWorker(
                                     stopAndReviewRequested = checkAfter.stopAndReviewRequested,
                                     statusMessage = "Finished ${chunk.label} (${totalExp + totalCred} found)",
                                 )
-                                store.saveJob(userId, currentJob)
+                                currentJob = store.saveWorkerProgressJob(userId, currentJob)
                             }
                         }.onFailure { err ->
                             if (err is CancellationException) throw err
@@ -649,7 +663,7 @@ class StatementImportWorker(
                                     stopAndReviewRequested = checkAfter.stopAndReviewRequested,
                                     statusMessage = "Skipped ${chunk.label}; continuing...",
                                 )
-                                store.saveJob(userId, currentJob)
+                                currentJob = store.saveWorkerProgressJob(userId, currentJob)
                             }
                         }
                     }
@@ -731,6 +745,11 @@ class StatementImportWorker(
             reportedTotalDebitsMinor = job.reportedTotalDebitsMinor,
             reportedTotalCreditsMinor = job.reportedTotalCreditsMinor,
         )
+        val latestBeforeStage = store.getJob(userId, job.jobId) ?: job
+        if (latestBeforeStage.cancelRequested) {
+            store.deleteJobArtifacts(userId, job.jobId, deleteReview = false)
+            return
+        }
         store.saveReviewItem(userId, reviewItem)
 
         val finishedJob = job.copy(
@@ -738,9 +757,11 @@ class StatementImportWorker(
             etaSecondsRemaining = 0L,
             foundExpenses = mergedExpenses.size,
             foundCredits = mergedCredits.size,
+            isHidden = latestBeforeStage.isHidden,
+            stopAndReviewRequested = latestBeforeStage.stopAndReviewRequested,
             statusMessage = "${reviewItem.totalTransactions} transaction(s) ready to review",
         )
-        store.saveJob(userId, finishedJob)
+        store.saveWorkerProgressJob(userId, finishedJob)
 
         if (cleanStagedFiles) {
             store.cleanupStagedFilesOnly(job.jobId)

@@ -241,6 +241,8 @@ class CasheroViewModel(
     val savedSenderRules: StateFlow<List<org.cashero.ai.domain.SavedSenderRule>> = _savedSenderRules
     private var lastObservedJobId: String? = null
     private var lastObservedJobStatus: org.cashero.ai.domain.StatementImportStatus? = null
+    private val isConfirmingImport = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val confirmedImportJobIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val recurringLogInFlight = mutableSetOf<String>()
 
     private var lastAlertedPeriodKey: String = ""
@@ -404,7 +406,10 @@ class CasheroViewModel(
                     if (isNewTransition) {
                         when (latest.status) {
                             org.cashero.ai.domain.StatementImportStatus.AWAITING_REVIEW -> {
-                                if (!latest.isHidden && _pendingCsvImport.value == null) {
+                                if (!latest.isHidden &&
+                                    _pendingCsvImport.value == null &&
+                                    latest.jobId !in confirmedImportJobIds
+                                ) {
                                     openQueuedStatementReview(latest.jobId)
                                 } else {
                                     emitMessage("${latest.foundTotal} transaction(s) from ${latest.fileName} ready to review.")
@@ -2822,6 +2827,9 @@ class CasheroViewModel(
 
     fun hideStatementImportModal() {
         val job = _activeImportJob.value ?: return
+        val hiddenJob = job.copy(isHidden = true)
+        _activeImportJob.value = hiddenJob
+        org.cashero.ai.data.StatementImportLiveBus.publish(userId, hiddenJob)
         viewModelScope.launch(Dispatchers.IO) {
             val latest = importStore.getJob(userId, job.jobId) ?: job
             importStore.saveJob(userId, latest.copy(isHidden = true))
@@ -2873,10 +2881,14 @@ class CasheroViewModel(
     fun openQueuedStatementReview(jobId: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val item = if (!jobId.isNullOrBlank()) {
+                if (jobId in confirmedImportJobIds) return@launch
                 importStore.getReviewItem(userId, jobId)
             } else {
-                _statementReviewQueue.value.firstOrNull()
+                _statementReviewQueue.value.firstOrNull { it.jobId !in confirmedImportJobIds }
             } ?: return@launch
+            if (item.jobId in confirmedImportJobIds) return@launch
+            val jobState = importStore.getJob(userId, item.jobId)
+            if (jobState != null && jobState.isActive) return@launch
             stageImportResult(
                 result = item.toCsvImportResult(),
                 sourceLabel = item.sourceLabel,
@@ -3204,115 +3216,158 @@ class CasheroViewModel(
 
     fun confirmPendingCsvImport() {
         val pending = _pendingCsvImport.value ?: return
-        _pendingCsvImport.value = null
-        viewModelScope.launch {
-            val selectedExpenses = if (pending.expenseDrafts.isNotEmpty()) {
-                pending.expenseDrafts.filter { it.included }.map { it.expense }
-            } else {
-                pending.toAdd
+        val sourceJobId = pending.sourceJobId
+        if (sourceJobId != null) {
+            if (sourceJobId in confirmedImportJobIds) {
+                _pendingCsvImport.value = null
+                return
             }
-            val incomeCredits = pending.creditDrafts.filter { it.classification.countsAsIncome }
-            val curr = currency()
-            val savedExpenseIds = selectedExpenses.map { it.id }
-            val savedIncomeIds = mutableListOf<String>()
-            val createdStreamIds = mutableListOf<String>()
+            val active = _activeImportJob.value
+            if (active != null && active.jobId == sourceJobId && active.isActive) {
+                emitMessage("Please wait for this statement to finish processing before saving.")
+                return
+            }
+        }
+        if (!isConfirmingImport.compareAndSet(false, true)) return
+        _pendingCsvImport.value = null
 
-            if (selectedExpenses.isNotEmpty()) {
-                repository.saveExpenses(selectedExpenses, isDemo = false)
+        viewModelScope.launch {
+            try {
+                if (sourceJobId != null) {
+                    val persistedJob = importStore.getJob(userId, sourceJobId)
+                    if (persistedJob != null && persistedJob.isActive) {
+                        _pendingCsvImport.value = pending
+                        emitMessage("This statement is still processing. Wait until it finishes before saving.")
+                        return@launch
+                    }
+                }
+
+                val selectedExpenses = if (pending.expenseDrafts.isNotEmpty()) {
+                    pending.expenseDrafts.filter { it.included }.map { it.expense }
+                } else {
+                    pending.toAdd
+                }
+                val incomeCredits = pending.creditDrafts.filter { it.classification.countsAsIncome }
+                val curr = currency()
+                val savedExpenseIds = selectedExpenses.map { it.id }
+                val newStreams = mutableListOf<IncomeStream>()
+                val newIncomeRecords = mutableListOf<IncomeRecord>()
+                val createdStreamIds = mutableListOf<String>()
+
+                val streamCache = uiState.value.workspace.incomeStreams
+                    .associateBy { it.name.trim().lowercase() }
+                    .toMutableMap()
+                incomeCredits.forEach { credit ->
+                    val cleanSource = credit.sourceName.trim()
+                        .ifBlank { credit.description.trim() }
+                        .ifBlank { credit.classification.label }
+                    val streamKey = cleanSource.lowercase()
+                    val stream = streamCache[streamKey] ?: run {
+                        val created = IncomeStream(
+                            id = FinanceEngine.newId(),
+                            name = cleanSource.take(80),
+                            type = if (credit.classification == org.cashero.ai.domain.CreditClassification.SALARY) "Salary" else "Contract",
+                        )
+                        streamCache[streamKey] = created
+                        newStreams += created
+                        createdStreamIds += created.id
+                        created
+                    }
+                    newIncomeRecords += IncomeRecord(
+                        id = FinanceEngine.newId(),
+                        description = cleanSource.take(300),
+                        amountMinor = credit.amountMinor,
+                        currency = curr,
+                        date = credit.date,
+                        exchangeRate = 1.0,
+                        baseAmountMinor = credit.amountMinor,
+                        baseCurrency = curr,
+                        incomeStreamId = stream.id,
+                    )
+                }
+
+                // Atomic commit: all expenses, new income streams, and deposits update together in one DB write.
+                repository.commitStatementImportBatch(
+                    expenses = selectedExpenses,
+                    incomeStreams = newStreams,
+                    incomeRecords = newIncomeRecords,
+                    isDemo = false,
+                )
+                if (sourceJobId != null) {
+                    confirmedImportJobIds.add(sourceJobId)
+                }
+
                 selectedExpenses.forEach { expense ->
                     mirrorToCloud(demo = false) { cloudSync.pushExpense(expense) }
                 }
-            }
-            val streamCache = uiState.value.workspace.incomeStreams
-                .associateBy { it.name.trim().lowercase() }
-                .toMutableMap()
-            incomeCredits.forEach { credit ->
-                val cleanSource = credit.sourceName.trim()
-                    .ifBlank { credit.description.trim() }
-                    .ifBlank { credit.classification.label }
-                val streamKey = cleanSource.lowercase()
-                val stream = streamCache[streamKey] ?: run {
-                    val created = IncomeStream(
-                        id = FinanceEngine.newId(),
-                        name = cleanSource.take(80),
-                        type = if (credit.classification == org.cashero.ai.domain.CreditClassification.SALARY) "Salary" else "Contract",
-                    )
-                    repository.saveIncomeStream(created, isDemo = false)
-                    mirrorToCloud(demo = false) { cloudSync.pushStream(created) }
-                    streamCache[streamKey] = created
-                    createdStreamIds += created.id
-                    created
+                newStreams.forEach { stream ->
+                    mirrorToCloud(demo = false) { cloudSync.pushStream(stream) }
                 }
-                val record = IncomeRecord(
-                    id = FinanceEngine.newId(),
-                    description = cleanSource.take(300),
-                    amountMinor = credit.amountMinor,
-                    currency = curr,
-                    date = credit.date,
-                    exchangeRate = 1.0,
-                    baseAmountMinor = credit.amountMinor,
-                    baseCurrency = curr,
-                    incomeStreamId = stream.id,
-                )
-                repository.saveIncomeRecord(record, isDemo = false)
-                mirrorToCloud(demo = false) { cloudSync.pushIncomeRecord(record) }
-                savedIncomeIds += record.id
-            }
+                newIncomeRecords.forEach { record ->
+                    mirrorToCloud(demo = false) { cloudSync.pushIncomeRecord(record) }
+                }
+                val savedIncomeIds = newIncomeRecords.map { it.id }
 
-            // Persist sender rules locally for future imports (non-duplicate credits with a valid senderKey)
-            val rulesToMerge = pending.creditDrafts
-                .filter { !it.isDuplicate && it.senderKey.isNotBlank() && it.pairReason.isBlank() }
-            if (rulesToMerge.isNotEmpty()) {
-                runCatching {
-                    val existingRules = importStore.getSenderRules(userId).toMutableMap()
+                // Persist sender rules locally for future imports (non-duplicate credits with a valid senderKey)
+                val rulesToMerge = pending.creditDrafts
+                    .filter { !it.isDuplicate && it.senderKey.isNotBlank() && it.pairReason.isBlank() }
+                if (rulesToMerge.isNotEmpty()) {
+                    runCatching {
+                        val existingRules = importStore.getSenderRules(userId).toMutableMap()
+                        val now = System.currentTimeMillis()
+                        rulesToMerge.forEach { credit ->
+                            existingRules[credit.senderKey] = org.cashero.ai.domain.SavedSenderRule(
+                                senderKey = credit.senderKey,
+                                classification = credit.classification,
+                                sourceName = credit.sourceName.take(60),
+                                updatedAt = now,
+                            )
+                        }
+                        importStore.saveSenderRules(userId, existingRules)
+                    }
+                }
+
+                if (savedExpenseIds.isNotEmpty() || savedIncomeIds.isNotEmpty()) {
+                    val batchId = sourceJobId ?: FinanceEngine.newId()
                     val now = System.currentTimeMillis()
-                    rulesToMerge.forEach { credit ->
-                        existingRules[credit.senderKey] = org.cashero.ai.domain.SavedSenderRule(
-                            senderKey = credit.senderKey,
-                            classification = credit.classification,
-                            sourceName = credit.sourceName.take(60),
-                            updatedAt = now,
+                    _lastImportBatch.value = org.cashero.ai.domain.LastImportBatch(
+                        expenseIds = savedExpenseIds,
+                        incomeRecordIds = savedIncomeIds,
+                        createdStreamIds = createdStreamIds,
+                        savedAtMs = now,
+                    )
+                    runCatching {
+                        importStore.saveImportHistoryBatch(
+                            userId,
+                            org.cashero.ai.domain.ImportHistoryBatch(
+                                batchId = batchId,
+                                fileName = pending.sourceFileName.ifBlank { pending.sourceLabel },
+                                sourceLabel = pending.sourceLabel,
+                                expenseIds = savedExpenseIds,
+                                incomeRecordIds = savedIncomeIds,
+                                createdStreamIds = createdStreamIds,
+                                savedAtMs = now,
+                            ),
                         )
                     }
-                    importStore.saveSenderRules(userId, existingRules)
                 }
-            }
 
-            if (savedExpenseIds.isNotEmpty() || savedIncomeIds.isNotEmpty()) {
-                val batchId = pending.sourceJobId ?: FinanceEngine.newId()
-                val now = System.currentTimeMillis()
-                _lastImportBatch.value = org.cashero.ai.domain.LastImportBatch(
-                    expenseIds = savedExpenseIds,
-                    incomeRecordIds = savedIncomeIds,
-                    createdStreamIds = createdStreamIds,
-                    savedAtMs = now,
+                val skippedDuplicates = pending.expenseDrafts.count { it.isDuplicate && !it.included } +
+                    pending.creditDrafts.count { it.isDuplicate && !it.classification.countsAsIncome }
+                val excludedCredits = pending.creditDrafts.count { !it.isDuplicate && !it.classification.countsAsIncome }
+                sourceJobId?.let { jobId ->
+                    importStore.deleteReviewItem(userId, jobId)
+                }
+                emitMessage(
+                    "Saved ${selectedExpenses.size} expense(s) and ${incomeCredits.size} deposit(s) " +
+                        "($skippedDuplicates duplicate(s) skipped, $excludedCredits excluded)."
                 )
-                runCatching {
-                    importStore.saveImportHistoryBatch(
-                        userId,
-                        org.cashero.ai.domain.ImportHistoryBatch(
-                            batchId = batchId,
-                            fileName = pending.sourceFileName.ifBlank { pending.sourceLabel },
-                            sourceLabel = pending.sourceLabel,
-                            expenseIds = savedExpenseIds,
-                            incomeRecordIds = savedIncomeIds,
-                            createdStreamIds = createdStreamIds,
-                            savedAtMs = now,
-                        ),
-                    )
-                }
+            } catch (e: Exception) {
+                _pendingCsvImport.value = pending
+                emitMessage(e.message?.takeIf { it.isNotBlank() } ?: "Could not save imported transactions. Please retry.")
+            } finally {
+                isConfirmingImport.set(false)
             }
-
-            val skippedDuplicates = pending.expenseDrafts.count { it.isDuplicate && !it.included } +
-                pending.creditDrafts.count { it.isDuplicate && !it.classification.countsAsIncome }
-            val excludedCredits = pending.creditDrafts.count { !it.isDuplicate && !it.classification.countsAsIncome }
-            pending.sourceJobId?.let { jobId ->
-                importStore.deleteReviewItem(userId, jobId)
-            }
-            emitMessage(
-                "Saved ${selectedExpenses.size} expense(s) and ${incomeCredits.size} deposit(s) " +
-                    "($skippedDuplicates duplicate(s) skipped, $excludedCredits excluded)."
-            )
         }
     }
 
