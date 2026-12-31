@@ -31,6 +31,9 @@ object MultiFormatStatementParser {
     private val ZIP_MAGIC = byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 0x03, 0x04)
     private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte())
     private val JPEG_MAGIC = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
+    private val CREDIT_TYPE_REGEX = Regex("^(credit|deposit|refund|income|inflow|cr)$")
+    private val DEBIT_TYPE_REGEX = Regex("^(debit|withdrawal|expense|outflow|dr|payment|purchase)$")
+    private val DELIM_SPLIT_REGEX = Regex("[,;|]")
 
     const val LEGACY_XLS_GUIDANCE =
         "Legacy binary .xls spreadsheets are not supported directly. Please re-export the file as .xlsx or .csv and import it again."
@@ -244,8 +247,8 @@ object MultiFormatStatementParser {
             val debitStr = if (colMap.debitIdx >= 0) row.getOrNull(colMap.debitIdx)?.trim().orEmpty() else ""
             val amountStr = if (colMap.amountIdx >= 0) row.getOrNull(colMap.amountIdx)?.trim().orEmpty() else ""
 
-            val hasCreditType = Regex("^(credit|deposit|refund|income|inflow|cr)$").matches(type)
-            val hasDebitType = Regex("^(debit|withdrawal|expense|outflow|dr|payment|purchase)$").matches(type)
+            val hasCreditType = CREDIT_TYPE_REGEX.matches(type)
+            val hasDebitType = DEBIT_TYPE_REGEX.matches(type)
 
             val parsedAmountSigned = if (amountStr.isNotBlank()) {
                 CsvAndBackupUtils.parseFlexibleAmount(amountStr, rowCurr)
@@ -303,7 +306,7 @@ object MultiFormatStatementParser {
                 ?.let { ExpenseCategory.fromLabel(it).label }
                 ?: ExpenseCategory.fromLabel(IntelligenceEngine.inferCategory(note)).label
             val tags = row.getOrNull(colMap.tagsIdx)
-                ?.split(Regex("[,;|]"))
+                ?.split(DELIM_SPLIT_REGEX)
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?.take(20)
@@ -376,8 +379,8 @@ object MultiFormatStatementParser {
             val creditMinor = obj.firstMinor("creditMinor", "credit_minor", "credit", "deposit", currency = rowCurr)
             val amountMinorRaw = obj.firstMinor("amountMinor", "amount_minor", "amount", "value", "trnAmt", currency = rowCurr)
 
-            val explicitCredit = Regex("^(credit|deposit|refund|income|inflow|cr)$").matches(type)
-            val explicitDebit = Regex("^(debit|withdrawal|expense|outflow|dr|payment|purchase)$").matches(type)
+            val explicitCredit = CREDIT_TYPE_REGEX.matches(type)
+            val explicitDebit = DEBIT_TYPE_REGEX.matches(type)
 
             val isCredit = when {
                 explicitCredit -> true

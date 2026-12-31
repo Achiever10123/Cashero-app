@@ -60,20 +60,25 @@ object AiPersonalization {
     const val MAX_PERSONAL_NOTE_LENGTH = 280
     const val MAX_FOLLOW_UPS = 3
     private const val MAX_FOLLOW_UP_LEN = 60
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val NAME_CLEAN_REGEX = Regex("[^\\p{L}'-]")
+    private val ALPHA_ONLY_REGEX = Regex("[^\\p{L}]")
+    private val CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]")
+    private val NON_NUMBER_CHARS_REGEX = Regex("[^0-9.,]")
 
     fun extractFirstName(displayName: String, email: String = ""): String {
         val cleaned = displayName.trim()
         if (cleaned.isNotBlank() &&
             !cleaned.startsWith("Guest", ignoreCase = true)
         ) {
-            val token = cleaned.split(Regex("\\s+")).firstOrNull().orEmpty()
-                .replace(Regex("[^\\p{L}'-]"), "")
+            val token = cleaned.split(WHITESPACE_REGEX).firstOrNull().orEmpty()
+                .replace(NAME_CLEAN_REGEX, "")
             if (token.isNotBlank()) return token.take(24)
         }
         val localPart = email.substringBefore("@").trim()
         if (localPart.isNotBlank() && !localPart.equals("guest", ignoreCase = true)) {
             val guess = localPart.split('.', '_', '-', '+').firstOrNull().orEmpty()
-                .replace(Regex("[^\\p{L}]"), "")
+                .replace(ALPHA_ONLY_REGEX, "")
             if (guess.length >= 2) {
                 return guess.take(20).replaceFirstChar { it.uppercase() }
             }
@@ -84,8 +89,8 @@ object AiPersonalization {
     fun sanitizeAiNote(raw: String): String {
         return raw
             .replace("\u2014", ", ")
-            .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(CONTROL_CHARS_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
             .take(MAX_PERSONAL_NOTE_LENGTH)
     }
@@ -95,7 +100,7 @@ object AiPersonalization {
         return raw
             .map { item ->
                 item.replace("\u2014", ", ")
-                    .replace(Regex("\\s+"), " ")
+                    .replace(WHITESPACE_REGEX, " ")
                     .trim()
                     .trim('"')
                     .take(MAX_FOLLOW_UP_LEN)
@@ -304,7 +309,7 @@ object AiPersonalization {
         // 5. Currency-aware food limit fallback when no specific alert fills the slot
         if (out.isEmpty()) {
             val foodLimitText = defaultFoodBudgetAmountLabel(curr)
-            val plainFoodNum = foodLimitText.replace(Regex("[^0-9.,]"), "").ifBlank { "300" }
+            val plainFoodNum = foodLimitText.replace(NON_NUMBER_CHARS_REGEX, "").ifBlank { "300" }
             out += PersonalizedPromptSuggestion(
                 title = "Set a food limit ($foodLimitText)",
                 subtitle = "Preview a budget change before saving",

@@ -268,6 +268,20 @@ class CasheroRepository(
         )
     }
 
+    suspend fun enqueuePendingSyncOps(ops: List<PendingSyncOp>) {
+        if (ops.isEmpty()) return
+        syncOpDao.upsertAll(
+            ops.map { op ->
+                PendingSyncOpEntity(
+                    userId = safeUserId,
+                    opKey = op.key,
+                    payloadJson = json.encodeToString(op),
+                    updatedAt = op.updatedAt,
+                )
+            }
+        )
+    }
+
     suspend fun removePendingSyncOp(collection: String, docId: String) {
         syncOpDao.delete(safeUserId, "$collection|$docId")
     }
@@ -278,6 +292,8 @@ class CasheroRepository(
             runCatching { json.decodeFromString<PendingSyncOp>(entity.payloadJson) }.getOrNull()
         }.sortedBy { it.updatedAt }
     }
+
+    suspend fun countPendingSyncOps(): Int = syncOpDao.count(safeUserId)
 
     suspend fun clearPendingSyncOps() {
         syncOpDao.clearForUser(safeUserId)

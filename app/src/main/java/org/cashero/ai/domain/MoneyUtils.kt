@@ -15,6 +15,37 @@ object MoneyUtils {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun",
         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
     )
+    private val POW10 = doubleArrayOf(1.0, 10.0, 100.0, 1000.0, 10_000.0)
+    private val CURRENCY_CACHE = java.util.concurrent.ConcurrentHashMap<String, java.util.Currency>()
+    private val CURRENCY_FORMATTERS = object : ThreadLocal<MutableMap<String, NumberFormat>>() {
+        override fun initialValue(): MutableMap<String, NumberFormat> = HashMap(8)
+    }
+    private val PLAIN_TWO_DECIMAL_FORMATTER = object : ThreadLocal<NumberFormat>() {
+        override fun initialValue(): NumberFormat = NumberFormat.getNumberInstance(Locale.US).apply {
+            minimumFractionDigits = 2
+            maximumFractionDigits = 2
+        }
+    }
+
+    private fun pow10(digits: Int): Double =
+        if (digits in POW10.indices) POW10[digits] else 10.0.pow(digits)
+
+    private fun currencyFormatter(currency: SupportedCurrency): NumberFormat {
+        val cache = CURRENCY_FORMATTERS.get() ?: HashMap<String, NumberFormat>(8).also {
+            CURRENCY_FORMATTERS.set(it)
+        }
+        return cache.getOrPut(currency.code) {
+            NumberFormat.getCurrencyInstance(localeForCurrency(currency.code)).apply {
+                runCatching {
+                    this.currency = CURRENCY_CACHE.getOrPut(currency.code) {
+                        java.util.Currency.getInstance(currency.code)
+                    }
+                }
+                minimumFractionDigits = currency.fractionDigits
+                maximumFractionDigits = currency.fractionDigits
+            }
+        }
+    }
 
     fun localeForCurrency(code: String): Locale = when (code.uppercase(Locale.US)) {
         "NGN" -> Locale("en", "NG")
@@ -28,20 +59,14 @@ object MoneyUtils {
     fun formatMinor(minorUnits: Long, currencyCode: String = "USD"): String {
         val currency = SupportedCurrency.fromCode(currencyCode)
         val value = fromMinorUnits(minorUnits, currency.code)
-        val nf = NumberFormat.getCurrencyInstance(localeForCurrency(currency.code))
-        runCatching {
-            nf.currency = java.util.Currency.getInstance(currency.code)
-        }
-        nf.minimumFractionDigits = currency.fractionDigits
-        nf.maximumFractionDigits = currency.fractionDigits
-        val formatted = nf.format(value)
+        val formatted = currencyFormatter(currency).format(value)
         // Ensure NGN always displays crisp ₦ symbol on all Android versions
         return if (currency == SupportedCurrency.NGN && !formatted.contains("₦")) {
             val sign = if (minorUnits < 0) "-" else ""
-            val plain = NumberFormat.getNumberInstance(Locale.US).apply {
+            val plain = (PLAIN_TWO_DECIMAL_FORMATTER.get() ?: NumberFormat.getNumberInstance(Locale.US).apply {
                 minimumFractionDigits = 2
                 maximumFractionDigits = 2
-            }.format(abs(value))
+            }).format(abs(value))
             "$sign₦$plain"
         } else {
             formatted
@@ -87,7 +112,7 @@ object MoneyUtils {
 
     fun fromMinorUnits(minorUnits: Long, currencyCode: String = "USD"): Double {
         val currency = SupportedCurrency.fromCode(currencyCode)
-        return minorUnits.toDouble() / 10.0.pow(currency.fractionDigits)
+        return minorUnits.toDouble() / pow10(currency.fractionDigits)
     }
 
     fun minorToPlainInput(minorUnits: Long, currencyCode: String = "USD"): String {
@@ -104,8 +129,8 @@ object MoneyUtils {
     ): Long {
         val fromDigits = SupportedCurrency.fromCode(fromCurrency).fractionDigits
         val toDigits = SupportedCurrency.fromCode(toCurrency).fractionDigits
-        val major = amountMinor.toDouble() / 10.0.pow(fromDigits)
-        return kotlin.math.round(major * exchangeRate * 10.0.pow(toDigits)).toLong()
+        val major = amountMinor.toDouble() / pow10(fromDigits)
+        return kotlin.math.round(major * exchangeRate * pow10(toDigits)).toLong()
     }
 
     fun todayIso(): String = LocalDate.now().toString()

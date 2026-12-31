@@ -85,8 +85,14 @@ interface PendingSyncOpDao {
     @Query("SELECT * FROM pending_sync_ops WHERE userId = :userId ORDER BY updatedAt ASC")
     suspend fun getAll(userId: String): List<PendingSyncOpEntity>
 
+    @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE userId = :userId")
+    suspend fun count(userId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(op: PendingSyncOpEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(ops: List<PendingSyncOpEntity>)
 
     @Query("DELETE FROM pending_sync_ops WHERE userId = :userId AND opKey = :opKey")
     suspend fun delete(userId: String, opKey: String)

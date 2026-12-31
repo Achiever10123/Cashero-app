@@ -345,6 +345,86 @@ class CloudSyncRepository(context: Context) {
 
     suspend fun deleteExpense(id: String): Result<Unit> = deleteDoc("expenses", id)
 
+    /**
+     * Pushes newly confirmed statement import records using Firestore WriteBatches (<= 400 ops each),
+     * avoiding per-document get()+set() network roundtrips.
+     */
+    suspend fun pushImportBatch(
+        expenses: List<Expense>,
+        incomeStreams: List<IncomeStream>,
+        incomeRecords: List<IncomeRecord>,
+    ): Result<Unit> {
+        val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val writes = buildList {
+            expenses.forEach { expense ->
+                val fields = mapOf<String, Any?>(
+                    "amountMinor" to expense.amountMinor.coerceAtLeast(1L),
+                    "currency" to expense.currency,
+                    "category" to expense.category.take(80),
+                    "date" to expense.date,
+                    "note" to expense.note.take(500),
+                    "tags" to expense.tags.take(20),
+                    "recurringId" to expense.recurringId?.take(128),
+                    "incomeStreamId" to expense.incomeStreamId?.take(128),
+                    "projectId" to expense.projectId?.take(128),
+                    "excludedFromSpending" to expense.excludedFromSpending,
+                    "wallet" to expense.wallet.take(40),
+                    "splitParticipants" to expense.splitParticipants.take(200),
+                    "splitOwedMinor" to expense.splitOwedMinor.coerceAtLeast(0L),
+                    "splitSettled" to expense.splitSettled,
+                ).filterValues { it != null }.toMutableMap().apply {
+                    put("userId", uid)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                add(col(uid, "expenses").document(expense.id) to fields)
+            }
+            incomeStreams.forEach { stream ->
+                val fields = hashMapOf<String, Any>(
+                    "name" to stream.name.take(120),
+                    "type" to stream.type.take(60),
+                    "userId" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                add(col(uid, "streams").document(stream.id) to fields)
+            }
+            incomeRecords.forEach { record ->
+                val fields = mapOf<String, Any?>(
+                    "description" to record.description.take(300),
+                    "amountMinor" to record.amountMinor.coerceAtLeast(1L),
+                    "currency" to record.currency,
+                    "date" to record.date,
+                    "exchangeRate" to record.exchangeRate.takeIf { it > 0.0 },
+                    "baseAmountMinor" to record.baseAmountMinor.coerceAtLeast(1L),
+                    "baseCurrency" to record.baseCurrency,
+                    "projectId" to record.projectId?.take(128),
+                    "incomeStreamId" to record.incomeStreamId?.take(128),
+                    "invoiceId" to record.invoiceId?.take(128),
+                    "clientId" to record.clientId?.take(128),
+                ).filterValues { it != null }.toMutableMap().apply {
+                    put("userId", uid)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                add(col(uid, "income").document(record.id) to fields)
+            }
+        }
+        if (writes.isEmpty()) return Result.success(Unit)
+        return try {
+            for (chunk in writes.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { (ref, data) -> batch.set(ref, data, SetOptions.merge()) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.WRITE, "users/$uid/import_batch"))
+        }
+    }
+
     suspend fun pushPayout(payout: Payout): Result<Unit> = upsertDoc(
         collection = "payouts",
         docId = payout.id,

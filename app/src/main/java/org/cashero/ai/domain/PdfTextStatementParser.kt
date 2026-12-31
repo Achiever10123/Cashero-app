@@ -112,6 +112,17 @@ object PdfTextStatementParser {
         """\b(debit|dr\b|withdrawal|pos\b|atm\b|purchase|web\s+pay|fee|charge|commission|sms\s+alert|stamp\s+duty|vat\b|card\s+payment|transfer\s+to|trf\s+to|autopay|bill\s+pay|airtime|data\s+bundle)\b""",
         RegexOption.IGNORE_CASE,
     )
+    private val DEBIT_LABEL_REGEX = Regex(
+        """\b(total\s+(?:debits?|withdrawals?|money\s+out|outflows?|paid\s+out)|debit\s+total)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CREDIT_LABEL_REGEX = Regex(
+        """\b(total\s+(?:credits?|deposits?|lodgements?|money\s+in|inflows?|paid\s+in)|credit\s+total)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TRAILING_DR_CR_REGEX = Regex("""\b(?:DR|CR)\b\s*$""", RegexOption.IGNORE_CASE)
+    private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
 
     private data class ColumnHints(
         val debitBeforeCredit: Boolean = true,
@@ -239,7 +250,7 @@ object PdfTextStatementParser {
         var parsedLineCount = 0
 
         for (block in blocks) {
-            val joined = block.lines.joinToString(" ").replace(Regex("\\s{2,}"), " ").trim()
+            val joined = block.lines.joinToString(" ").replace(MULTI_SPACE_REGEX, " ").trim()
             if (joined.isBlank()) continue
             val lowerJoined = joined.lowercase()
             if (SKIP_BLOCK_REGEX.containsMatchIn(lowerJoined) &&
@@ -324,21 +335,12 @@ object PdfTextStatementParser {
     ): StatementReportedTotals {
         var totalDebits: Long? = null
         var totalCredits: Long? = null
-        val debitLabelRegex = Regex(
-            """\b(total\s+(?:debits?|withdrawals?|money\s+out|outflows?|paid\s+out)|debit\s+total)\b""",
-            RegexOption.IGNORE_CASE,
-        )
-        val creditLabelRegex = Regex(
-            """\b(total\s+(?:credits?|deposits?|lodgements?|money\s+in|inflows?|paid\s+in)|credit\s+total)\b""",
-            RegexOption.IGNORE_CASE,
-        )
-
         for (page in pagesText) {
             for (rawLine in page.lineSequence()) {
                 val line = rawLine.trim()
                 if (line.isBlank()) continue
-                val dMatch = debitLabelRegex.find(line)
-                val cMatch = creditLabelRegex.find(line)
+                val dMatch = DEBIT_LABEL_REGEX.find(line)
+                val cMatch = CREDIT_LABEL_REGEX.find(line)
                 if (dMatch == null && cMatch == null) continue
 
                 if (dMatch != null && cMatch != null) {
@@ -481,7 +483,7 @@ object PdfTextStatementParser {
     }
 
     private fun parsePdfDate(raw: String): String? {
-        val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+        val trimmed = raw.trim().replace(WHITESPACE_REGEX, " ")
         CsvAndBackupUtils.parseFlexibleDate(trimmed)?.let { return it }
 
         val dFirst = NAMED_DAY_FIRST_REGEX.find(trimmed)
@@ -656,8 +658,8 @@ object PdfTextStatementParser {
             sb.replace(safeStart, safeEnd, " ")
         }
         return sb.toString()
-            .replace(Regex("""\b(?:DR|CR)\b\s*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s{2,}"""), " ")
+            .replace(TRAILING_DR_CR_REGEX, "")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim()
             .trim('-', '|', ',', ';', ':')
             .take(300)

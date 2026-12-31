@@ -786,12 +786,12 @@ class CasheroViewModel(
             val res = op()
             if (res.isSuccess) {
                 pendingOp?.let { repository.removePendingSyncOp(it.collection, it.docId) }
-                val remaining = repository.getPendingSyncOps().size
+                val remaining = repository.countPendingSyncOps()
                 _pendingSyncCount.value = remaining
                 _syncStatus.value = if (remaining > 0) "$remaining pending offline" else "Synced live"
             } else {
                 pendingOp?.let { repository.enqueuePendingSyncOp(it) }
-                val remaining = repository.getPendingSyncOps().size
+                val remaining = repository.countPendingSyncOps()
                 _pendingSyncCount.value = remaining
                 SyncRetryWorker.enqueue(appContext)
                 val msg = res.exceptionOrNull()?.message ?: "Cloud update failed"
@@ -806,12 +806,12 @@ class CasheroViewModel(
         val res = cloudSync.pushSettings(latest)
         if (res.isSuccess) {
             repository.removePendingSyncOp("settings", "settings")
-            val remaining = repository.getPendingSyncOps().size
+            val remaining = repository.countPendingSyncOps()
             _pendingSyncCount.value = remaining
             _syncStatus.value = if (remaining > 0) "$remaining pending offline" else "Synced live"
         } else {
             repository.enqueuePendingSyncOp(PendingSyncOp("settings", "settings", PendingSyncOp.ACTION_UPSERT))
-            val remaining = repository.getPendingSyncOps().size
+            val remaining = repository.countPendingSyncOps()
             _pendingSyncCount.value = remaining
             SyncRetryWorker.enqueue(appContext)
             _syncStatus.value = "$remaining pending offline"
@@ -3297,14 +3297,36 @@ class CasheroViewModel(
                     confirmedImportJobIds.add(sourceJobId)
                 }
 
-                selectedExpenses.forEach { expense ->
-                    mirrorToCloud(demo = false) { cloudSync.pushExpense(expense) }
-                }
-                newStreams.forEach { stream ->
-                    mirrorToCloud(demo = false) { cloudSync.pushStream(stream) }
-                }
-                newIncomeRecords.forEach { record ->
-                    mirrorToCloud(demo = false) { cloudSync.pushIncomeRecord(record) }
+                if (!isGuest && (selectedExpenses.isNotEmpty() || newStreams.isNotEmpty() || newIncomeRecords.isNotEmpty())) {
+                    viewModelScope.launch {
+                        val res = cloudSync.pushImportBatch(
+                            expenses = selectedExpenses,
+                            incomeStreams = newStreams,
+                            incomeRecords = newIncomeRecords,
+                        )
+                        if (res.isSuccess) {
+                            val remaining = repository.countPendingSyncOps()
+                            _pendingSyncCount.value = remaining
+                            _syncStatus.value = if (remaining > 0) "$remaining pending offline" else "Synced live"
+                        } else {
+                            val pendingOps = buildList {
+                                selectedExpenses.forEach {
+                                    add(PendingSyncOp("expenses", it.id, PendingSyncOp.ACTION_UPSERT))
+                                }
+                                newStreams.forEach {
+                                    add(PendingSyncOp("streams", it.id, PendingSyncOp.ACTION_UPSERT))
+                                }
+                                newIncomeRecords.forEach {
+                                    add(PendingSyncOp("income", it.id, PendingSyncOp.ACTION_UPSERT))
+                                }
+                            }
+                            repository.enqueuePendingSyncOps(pendingOps)
+                            val remaining = repository.countPendingSyncOps()
+                            _pendingSyncCount.value = remaining
+                            SyncRetryWorker.enqueue(appContext)
+                            _syncStatus.value = if (remaining > 0) "$remaining pending offline" else "Sync error"
+                        }
+                    }
                 }
                 val savedIncomeIds = newIncomeRecords.map { it.id }
 
