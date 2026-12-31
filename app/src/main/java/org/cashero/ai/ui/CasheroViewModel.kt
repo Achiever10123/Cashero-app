@@ -208,6 +208,8 @@ class CasheroViewModel(
     val updateStatusMessage: StateFlow<String?> = _updateStatusMessage
     private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
     val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState
+    private val _isUpdateDialogHidden = MutableStateFlow(false)
+    val isUpdateDialogHidden: StateFlow<Boolean> = _isUpdateDialogHidden
 
     private val _pendingRestore = MutableStateFlow<PendingRestoreState?>(null)
     val pendingRestore: StateFlow<PendingRestoreState?> = _pendingRestore
@@ -217,10 +219,14 @@ class CasheroViewModel(
     val pendingGuestMergePreview: StateFlow<PendingGuestMergePreview?> = _pendingGuestMergePreview
     private val _pendingSyncCount = MutableStateFlow(0)
     val pendingSyncCount: StateFlow<Int> = _pendingSyncCount
-    private val importStore: org.cashero.ai.data.StatementImportStore = org.cashero.ai.data.StatementImportStore(
-        dao = org.cashero.ai.data.CasheroDatabase.getInstance(appContext).workspaceDao(),
-        appContext = appContext,
-    )
+    private val importStore: org.cashero.ai.data.StatementImportStore = run {
+        val db = org.cashero.ai.data.CasheroDatabase.getInstance(appContext)
+        org.cashero.ai.data.StatementImportStore(
+            metadataDao = db.importMetadataDao(),
+            importJobDao = db.importJobDao(),
+            appContext = appContext,
+        )
+    }
     private val _activeImportJob = MutableStateFlow<org.cashero.ai.domain.StatementImportJob?>(null)
     val activeImportJob: StateFlow<org.cashero.ai.domain.StatementImportJob?> = _activeImportJob
     private val _statementReviewQueue = MutableStateFlow<List<org.cashero.ai.domain.StatementReviewQueueItem>>(emptyList())
@@ -334,10 +340,62 @@ class CasheroViewModel(
                 }
         }
         viewModelScope.launch {
-            importStore.observeJobs(userId).collect { jobs ->
-                val active = jobs.firstOrNull { it.isActive }
-                _activeImportJob.value = active
-                val latest = jobs.firstOrNull()
+            var lastProgressEmitAt = 0L
+            var pendingEmitJob: kotlinx.coroutines.Job? = null
+            combine(
+                importStore.observeJobs(userId),
+                org.cashero.ai.data.StatementImportLiveBus.observeForUser(userId),
+            ) { persistedJobs, liveMap ->
+                val activePersisted = persistedJobs.firstOrNull { it.isActive }
+                val mergedActive = activePersisted?.let { dbJob ->
+                    val liveJob = liveMap[dbJob.jobId]
+                    if (liveJob != null &&
+                        liveJob.completedChunks + liveJob.failedChunks >= dbJob.completedChunks + dbJob.failedChunks
+                    ) {
+                        liveJob.copy(
+                            isHidden = dbJob.isHidden,
+                            stopAndReviewRequested = dbJob.stopAndReviewRequested,
+                            cancelRequested = dbJob.cancelRequested,
+                        )
+                    } else {
+                        dbJob
+                    }
+                }
+                mergedActive to persistedJobs.firstOrNull()
+            }.collect { (active, latest) ->
+                val prevActive = _activeImportJob.value
+                val isCriticalChange = (prevActive == null) != (active == null) ||
+                    prevActive?.jobId != active?.jobId ||
+                    prevActive?.status != active?.status ||
+                    prevActive?.isHidden != active?.isHidden ||
+                    prevActive?.stopAndReviewRequested != active?.stopAndReviewRequested ||
+                    prevActive?.cancelRequested != active?.cancelRequested
+                val now = System.currentTimeMillis()
+                if (active == null) {
+                    pendingEmitJob?.cancel()
+                    pendingEmitJob = null
+                    if (prevActive != null) {
+                        _activeImportJob.value = null
+                    }
+                } else if (isCriticalChange || active.progressFraction >= 1f || now - lastProgressEmitAt >= 250L) {
+                    pendingEmitJob?.cancel()
+                    pendingEmitJob = null
+                    if (!active.sameDisplayState(prevActive)) {
+                        lastProgressEmitAt = now
+                        _activeImportJob.value = active
+                    }
+                } else if (!active.sameDisplayState(prevActive)) {
+                    val waitMs = (250L - (now - lastProgressEmitAt)).coerceAtLeast(16L)
+                    pendingEmitJob?.cancel()
+                    pendingEmitJob = viewModelScope.launch {
+                        kotlinx.coroutines.delay(waitMs)
+                        if (!active.sameDisplayState(_activeImportJob.value)) {
+                            lastProgressEmitAt = System.currentTimeMillis()
+                            _activeImportJob.value = active
+                        }
+                    }
+                }
+
                 if (latest != null) {
                     val isNewTransition = latest.jobId == lastObservedJobId &&
                         lastObservedJobStatus != latest.status &&
@@ -636,6 +694,7 @@ class CasheroViewModel(
         if (authErr != null) return authErr
 
         repository.clearAllForCurrentUser()
+        importStore.clearAllForUser(userId)
         AvatarManager.deleteAvatar(appContext, userId)
         preferences.setGuestMode(false)
         return null
@@ -1243,6 +1302,7 @@ class CasheroViewModel(
                         _updateStatusMessage.value = "Update ${info.latestTag} available"
                     } else {
                         _availableUpdate.value = info
+                        _isUpdateDialogHidden.value = false
                         _updateStatusMessage.value = "Update ${info.latestTag} available"
                     }
                 }
@@ -1262,21 +1322,36 @@ class CasheroViewModel(
     fun keepCurrentVersion(tag: String) {
         cancelUpdateDownload()
         _availableUpdate.value = null
+        _isUpdateDialogHidden.value = false
         viewModelScope.launch {
             preferences.setDismissedUpdateTag(tag)
             emitMessage("Keeping current version.")
         }
     }
 
+    fun hideUpdateDialog() {
+        if (_updateDownloadState.value is UpdateDownloadState.Downloading) {
+            _isUpdateDialogHidden.value = true
+        }
+    }
+
+    fun showUpdateDialog() {
+        _isUpdateDialogHidden.value = false
+    }
+
     fun dismissUpdateDialog() {
-        if (_updateDownloadState.value !is UpdateDownloadState.Downloading) {
+        if (_updateDownloadState.value is UpdateDownloadState.Downloading) {
+            _isUpdateDialogHidden.value = true
+        } else {
             _availableUpdate.value = null
+            _isUpdateDialogHidden.value = false
             _updateDownloadState.value = UpdateDownloadState.Idle
         }
     }
 
     fun startInAppUpdate(info: AppUpdateInfo) {
         if (_updateDownloadState.value is UpdateDownloadState.Downloading) return
+        _isUpdateDialogHidden.value = false
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
             _updateDownloadState.value = UpdateDownloadState.Downloading(
@@ -1302,12 +1377,14 @@ class CasheroViewModel(
                 val compat = withContext(Dispatchers.IO) {
                     AppUpdateManager.verifyUpdateCompatibility(appContext, file)
                 }
+                _isUpdateDialogHidden.value = false
                 _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(
                     apkPath = file.absolutePath,
                     compatibility = compat,
                 )
             }.onFailure { err ->
                 if (err is CancellationException) throw err
+                _isUpdateDialogHidden.value = false
                 _updateDownloadState.value = UpdateDownloadState.Error(
                     err.message ?: "Failed to download update."
                 )
@@ -1318,6 +1395,7 @@ class CasheroViewModel(
     fun cancelUpdateDownload() {
         updateDownloadJob?.cancel()
         updateDownloadJob = null
+        _isUpdateDialogHidden.value = false
         _updateDownloadState.value = UpdateDownloadState.Idle
     }
 
@@ -1328,6 +1406,7 @@ class CasheroViewModel(
             AppUpdateManager.deleteCachedUpdateApks(appContext)
         }
         _availableUpdate.value = null
+        _isUpdateDialogHidden.value = false
         _updateDownloadState.value = UpdateDownloadState.Idle
     }
 
@@ -2083,6 +2162,25 @@ class CasheroViewModel(
     }
 
     // ─── Intelligence Assistant (Gemini via Firebase AI Logic) ─────
+    fun updateAiPreferences(
+        tone: String,
+        personalNote: String,
+        shareIncome: Boolean,
+        shareDebts: Boolean,
+        shareInvoices: Boolean,
+    ) {
+        viewModelScope.launch {
+            preferences.updateAiPreferences(
+                tone = tone,
+                personalNote = personalNote,
+                shareIncome = shareIncome,
+                shareDebts = shareDebts,
+                shareInvoices = shareInvoices,
+            )
+            emitMessage("Ask AI preferences saved.")
+        }
+    }
+
     fun sendAssistantMessage(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _aiLoading.value) return
@@ -2107,6 +2205,8 @@ class CasheroViewModel(
                         workspace = snapshot.workspace,
                         settings = snapshot.settings,
                         activeMonthKey = snapshot.activeMonthKey,
+                        userDisplayName = snapshot.userDisplayName,
+                        userEmail = snapshot.userEmail,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -2125,6 +2225,8 @@ class CasheroViewModel(
                                 workspace = snapshot.workspace,
                                 settings = snapshot.settings,
                                 activeMonthKey = snapshot.activeMonthKey,
+                                userDisplayName = snapshot.userDisplayName,
+                                userEmail = snapshot.userEmail,
                             )
                         } else {
                             val refreshErr = refresh.exceptionOrNull()
@@ -2141,6 +2243,7 @@ class CasheroViewModel(
                     text = result.replyText,
                     timestamp = System.currentTimeMillis() + 1,
                     pendingAction = result.pendingAction,
+                    followUpSuggestions = result.followUps,
                 )
                 repository.saveAssistantMessage(reply, demo)
                 mirrorToCloud(demo, PendingSyncOp(RecordCollections.ASSISTANT_MESSAGES, reply.id, PendingSyncOp.ACTION_UPSERT)) {

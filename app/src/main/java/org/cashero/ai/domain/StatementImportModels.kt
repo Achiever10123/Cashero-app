@@ -121,6 +121,31 @@ data class StatementImportJob(
 
     val isActive: Boolean
         get() = status == StatementImportStatus.PREPARING || status == StatementImportStatus.RUNNING
+
+    fun sameDisplayState(other: StatementImportJob?): Boolean {
+        if (other == null) return false
+        return jobId == other.jobId &&
+            fileName == other.fileName &&
+            format == other.format &&
+            currency == other.currency &&
+            status == other.status &&
+            statusMessage == other.statusMessage &&
+            completedChunks == other.completedChunks &&
+            failedChunks == other.failedChunks &&
+            totalChunks == other.totalChunks &&
+            totalPages == other.totalPages &&
+            processedPages == other.processedPages &&
+            foundExpenses == other.foundExpenses &&
+            foundCredits == other.foundCredits &&
+            etaSecondsRemaining == other.etaSecondsRemaining &&
+            parallelism == other.parallelism &&
+            isHidden == other.isHidden &&
+            stopAndReviewRequested == other.stopAndReviewRequested &&
+            cancelRequested == other.cancelRequested &&
+            warningMessage == other.warningMessage &&
+            errorMessage == other.errorMessage &&
+            parseSummary == other.parseSummary
+    }
 }
 
 @Serializable

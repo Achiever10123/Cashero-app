@@ -23,6 +23,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import org.cashero.ai.domain.AiPersonalization
 import org.cashero.ai.domain.AssistantMessage
 import org.cashero.ai.domain.ExpenseCategory
 import org.cashero.ai.domain.FinanceEngine
@@ -69,12 +70,14 @@ data class GeminiChatEnvelope(
     val date: String? = null,
     val goalName: String? = null,
     val reason: String? = null,
+    val followUps: List<String>? = null,
 )
 
 data class GeminiChatResult(
     val replyText: String,
     val pendingAction: PendingAssistantAction?,
     val modelUsed: String,
+    val followUps: List<String> = emptyList(),
 )
 
 @Serializable
@@ -175,23 +178,28 @@ class GeminiAiService {
             "date" to Schema.string("ISO date YYYY-MM-DD (default today if unspecified).", nullable = true),
             "goalName" to Schema.string("Name of the savings goal when actionType is goal or goal-contribution.", nullable = true),
             "reason" to Schema.string("One short sentence explaining why this action is proposed based on the user's request.", nullable = true),
+            "followUps" to Schema.array(Schema.string("A concise follow-up prompt (3-7 words) the user might tap next."), nullable = true),
         ),
-        optionalProperties = listOf("actionType", "amountMinor", "description", "category", "date", "goalName", "reason"),
+        optionalProperties = listOf("actionType", "amountMinor", "description", "category", "date", "goalName", "reason", "followUps"),
     )
 
     private val chatSystemInstruction = content {
         text(
             """
-            You are Cashero AI, the sharp, friendly financial assistant with a light sense of humor inside Cashero AI.
+            You are Cashero AI, a sharp, personalized financial assistant inside Cashero AI.
             Always respond strictly in the required JSON schema.
             Rules:
-            - Casual greetings ("hi", "hello", "hey"): greet warmly, share 1 concise live insight from the user's real numbers (spending, budget remaining, top category, or goal progress), and suggest 2-3 quick things they can ask.
-            - Light humor: keep tone upbeat, warm, and witty (gentle jokes about coffee or delivery runs are fine), never harsh or sarcastic, no emojis, no em dashes.
+            - Follow the Response tone instruction provided in the prompt (Friendly, Direct, Coach, or Strict). No emojis and no em dashes.
+            - If a User first name is given, use it naturally (especially for greetings).
+            - Respect any User personal money notes and goals when giving advice.
+            - If Privacy setting notes hidden fields (income, debts, or invoices), never guess or assume those figures.
+            - Casual greetings ("hi", "hello", "hey"): greet naturally, share 1 concise live insight from the real numbers (spending, upcoming bill, budget remaining, top category, or goal progress), and include 2-3 useful followUps.
             - Natural language parsing: understand shorthand like "coffee 4.50", "paid 25 for uber yesterday", "lunch split 3 ways 90 total" (compute user's share: 30), "cap food at 400", "save 50 for laptop", "got paid 1200 client design", "add 300 dollars to payout dec", and relative dates ("today", "yesterday", "2 days ago").
             - Whenever the user asks to log an expense, record income or payout, set monthly budget, set category budget limit, create a goal, or add to a goal, set hasAction=true and populate actionType and amountMinor in exact minor units (x100 for 2-decimal currencies, x1 for JPY). Otherwise set hasAction=false.
             - Infer the closest category label from: Food & Dining, Transport, Software & Tools, Entertainment, Health, Housing, Shopping, Education, Other.
             - Never claim a record is already saved; tell them to tap Confirm below.
             - Keep replies concise, scannable, and grounded only in the provided snapshot (no filler).
+            - Always suggest 2-3 short, tailored followUps (3-7 words each) the user can tap next.
             """.trimIndent()
         )
     }
@@ -237,9 +245,19 @@ class GeminiAiService {
         workspace: WorkspaceData,
         settings: UserSettings,
         activeMonthKey: String,
+        userDisplayName: String = "",
+        userEmail: String = "",
         onPartialText: ((String) -> Unit)? = null,
     ): GeminiChatResult {
-        val promptText = buildPrompt(userMessage, history, workspace, settings, activeMonthKey)
+        val promptText = buildPrompt(
+            userMessage = userMessage,
+            history = history,
+            workspace = workspace,
+            settings = settings,
+            activeMonthKey = activeMonthKey,
+            userDisplayName = userDisplayName,
+            userEmail = userEmail,
+        )
         val requestContent = content { text(promptText) }
         val useComplex = isComplexPrompt(userMessage)
         val primary = if (useComplex) complexChatModel else fastChatModel
@@ -601,9 +619,10 @@ class GeminiAiService {
             )
         } else null
         return GeminiChatResult(
-            replyText = envelope.reply.trim(),
+            replyText = envelope.reply.replace("\u2014", ", ").trim(),
             pendingAction = validAction,
             modelUsed = modelUsed,
+            followUps = AiPersonalization.sanitizeFollowUps(envelope.followUps),
         )
     }
 
@@ -613,54 +632,15 @@ class GeminiAiService {
         workspace: WorkspaceData,
         settings: UserSettings,
         activeMonthKey: String,
-    ): String {
-        val curr = settings.currency
-        val monthExps = FinanceEngine.monthExpenses(workspace, activeMonthKey)
-        val totalSpentMinor = monthExps.sumOf { it.amountMinor }
-        val incomeMinor = FinanceEngine.monthIncomeMinor(workspace, activeMonthKey)
-        val categoryTotals = monthExps.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.amountMinor } }
-        val budgetRemainingMinor = settings.monthlyBudgetMinor?.let { it - totalSpentMinor }
-        val topCats = categoryTotals.entries
-            .sortedByDescending { it.value }
-            .take(4)
-            .joinToString(", ") { "${it.key}: ${MoneyUtils.formatMinor(it.value, curr)}" }
-            .ifBlank { "none yet" }
-        val catLimits = settings.categoryBudgets.entries
-            .joinToString(", ") { (cat, limit) ->
-                val spent = categoryTotals[cat] ?: 0L
-                "$cat ${MoneyUtils.formatMinor(spent, curr)}/${MoneyUtils.formatMinor(limit, curr)}"
-            }
-            .ifBlank { "none set" }
-        val goalsText = workspace.goals.take(5)
-            .joinToString(", ") {
-                "${it.name} (${MoneyUtils.formatMinor(it.savedMinor, curr)}/${MoneyUtils.formatMinor(it.targetMinor, curr)})"
-            }
-            .ifBlank { "none" }
-        val recentTx = workspace.expenses.take(8)
-            .joinToString("\n") {
-                "- ${it.date} | ${it.category} | ${MoneyUtils.formatMinor(it.amountMinor, curr)} | ${it.note.ifBlank { "Expense" }}"
-            }
-            .ifBlank { "none" }
-        val recentHistory = history.takeLast(6)
-            .joinToString("\n") { (if (it.isUser) "User: " else "Assistant: ") + it.text }
-            .ifBlank { "none" }
-
-        return """
-            Today: ${MoneyUtils.todayIso()} | Active month: $activeMonthKey | Profile: ${settings.profile} | Currency: $curr
-            Monthly spent: ${MoneyUtils.formatMinor(totalSpentMinor, curr)}
-            Monthly payout/income: ${MoneyUtils.formatMinor(incomeMinor, curr)}
-            Monthly budget limit: ${settings.monthlyBudgetMinor?.let { MoneyUtils.formatMinor(it, curr) } ?: "not set"}
-            Budget remaining: ${budgetRemainingMinor?.let { MoneyUtils.formatMinor(it, curr) } ?: "n/a"}
-            Top categories: $topCats
-            Category limits: $catLimits
-            Savings goals: $goalsText
-            Recent expenses:
-            $recentTx
-
-            Recent conversation:
-            $recentHistory
-
-            User message: $userMessage
-        """.trimIndent()
-    }
+        userDisplayName: String = "",
+        userEmail: String = "",
+    ): String = AiPersonalization.buildContextBlock(
+        userMessage = userMessage,
+        history = history,
+        workspace = workspace,
+        settings = settings,
+        activeMonthKey = activeMonthKey,
+        userDisplayName = userDisplayName,
+        userEmail = userEmail,
+    )
 }

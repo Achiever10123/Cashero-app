@@ -28,6 +28,96 @@ data class WorkspaceRecordEntity(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+@Entity(
+    tableName = "import_jobs",
+    primaryKeys = ["userId", "jobId"]
+)
+data class ImportJobEntity(
+    val userId: String = GUEST_USER_ID,
+    val jobId: String,
+    val payloadJson: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "pending_sync_ops",
+    primaryKeys = ["userId", "opKey"]
+)
+data class PendingSyncOpEntity(
+    val userId: String = GUEST_USER_ID,
+    val opKey: String,
+    val payloadJson: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "import_metadata",
+    primaryKeys = ["userId", "recordId"]
+)
+data class ImportMetadataEntity(
+    val userId: String = GUEST_USER_ID,
+    val recordId: String,
+    val payloadJson: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Dao
+interface ImportJobDao {
+    @Query("SELECT * FROM import_jobs WHERE userId = :userId ORDER BY updatedAt DESC")
+    fun observeJobs(userId: String): Flow<List<ImportJobEntity>>
+
+    @Query("SELECT * FROM import_jobs WHERE userId = :userId AND jobId = :jobId LIMIT 1")
+    suspend fun getJob(userId: String, jobId: String): ImportJobEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertJob(job: ImportJobEntity)
+
+    @Query("DELETE FROM import_jobs WHERE userId = :userId AND jobId = :jobId")
+    suspend fun deleteJob(userId: String, jobId: String)
+
+    @Query("DELETE FROM import_jobs WHERE userId = :userId")
+    suspend fun clearAllForUser(userId: String)
+}
+
+@Dao
+interface PendingSyncOpDao {
+    @Query("SELECT * FROM pending_sync_ops WHERE userId = :userId ORDER BY updatedAt ASC")
+    suspend fun getAll(userId: String): List<PendingSyncOpEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(op: PendingSyncOpEntity)
+
+    @Query("DELETE FROM pending_sync_ops WHERE userId = :userId AND opKey = :opKey")
+    suspend fun delete(userId: String, opKey: String)
+
+    @Query("DELETE FROM pending_sync_ops WHERE userId = :userId")
+    suspend fun clearForUser(userId: String)
+}
+
+@Dao
+interface ImportMetadataDao {
+    @Query("SELECT * FROM import_metadata WHERE userId = :userId AND recordId LIKE :prefix || '%' ORDER BY updatedAt DESC")
+    fun observeByPrefix(userId: String, prefix: String): Flow<List<ImportMetadataEntity>>
+
+    @Query("SELECT * FROM import_metadata WHERE userId = :userId AND recordId = :recordId LIMIT 1")
+    fun observeById(userId: String, recordId: String): Flow<ImportMetadataEntity?>
+
+    @Query("SELECT * FROM import_metadata WHERE userId = :userId AND recordId LIKE :prefix || '%' ORDER BY updatedAt DESC")
+    suspend fun getByPrefix(userId: String, prefix: String): List<ImportMetadataEntity>
+
+    @Query("SELECT * FROM import_metadata WHERE userId = :userId AND recordId = :recordId LIMIT 1")
+    suspend fun getById(userId: String, recordId: String): ImportMetadataEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ImportMetadataEntity)
+
+    @Query("DELETE FROM import_metadata WHERE userId = :userId AND recordId = :recordId")
+    suspend fun deleteById(userId: String, recordId: String)
+
+    @Query("DELETE FROM import_metadata WHERE userId = :userId")
+    suspend fun clearForUser(userId: String)
+}
+
 @Dao
 interface WorkspaceDao {
     @Query("SELECT * FROM workspace_records WHERE userId = :userId AND isDemo = :isDemo AND collection NOT IN ('${RecordCollections.PENDING_SYNC_OPS}', '${RecordCollections.STATEMENT_IMPORT_JOBS}') ORDER BY updatedAt DESC")
@@ -36,8 +126,20 @@ interface WorkspaceDao {
     @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND isDemo = :isDemo ORDER BY updatedAt DESC")
     fun observeCollection(userId: String, collection: String, isDemo: Boolean): Flow<List<WorkspaceRecordEntity>>
 
+    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND recordId LIKE :prefix || '%' AND isDemo = :isDemo ORDER BY updatedAt DESC")
+    fun observeCollectionByPrefix(userId: String, collection: String, prefix: String, isDemo: Boolean): Flow<List<WorkspaceRecordEntity>>
+
+    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND recordId = :recordId AND isDemo = :isDemo LIMIT 1")
+    fun observeRecordById(userId: String, collection: String, recordId: String, isDemo: Boolean): Flow<WorkspaceRecordEntity?>
+
     @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND isDemo = :isDemo")
     suspend fun getRecordsByCollection(userId: String, collection: String, isDemo: Boolean): List<WorkspaceRecordEntity>
+
+    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND recordId LIKE :prefix || '%' AND isDemo = :isDemo ORDER BY updatedAt DESC")
+    suspend fun getRecordsByCollectionAndPrefix(userId: String, collection: String, prefix: String, isDemo: Boolean): List<WorkspaceRecordEntity>
+
+    @Query("SELECT * FROM workspace_records WHERE userId = :userId AND collection = :collection AND recordId = :recordId AND isDemo = :isDemo LIMIT 1")
+    suspend fun getRecordById(userId: String, collection: String, recordId: String, isDemo: Boolean): WorkspaceRecordEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecord(record: WorkspaceRecordEntity)
@@ -47,6 +149,9 @@ interface WorkspaceDao {
 
     @Query("DELETE FROM workspace_records WHERE userId = :userId AND collection = :collection AND recordId = :recordId AND isDemo = :isDemo")
     suspend fun deleteRecord(userId: String, collection: String, recordId: String, isDemo: Boolean)
+
+    @Query("DELETE FROM workspace_records WHERE userId = :userId AND collection = :collection AND recordId LIKE :prefix || '%' AND isDemo = :isDemo")
+    suspend fun deleteByCollectionAndPrefix(userId: String, collection: String, prefix: String, isDemo: Boolean)
 
     @Query("DELETE FROM workspace_records WHERE userId = :userId AND collection = :collection AND isDemo = :isDemo")
     suspend fun clearCollection(userId: String, collection: String, isDemo: Boolean)
@@ -59,12 +164,20 @@ interface WorkspaceDao {
 }
 
 @Database(
-    entities = [WorkspaceRecordEntity::class],
-    version = 2,
+    entities = [
+        WorkspaceRecordEntity::class,
+        ImportJobEntity::class,
+        PendingSyncOpEntity::class,
+        ImportMetadataEntity::class,
+    ],
+    version = 4,
     exportSchema = false
 )
 abstract class CasheroDatabase : RoomDatabase() {
     abstract fun workspaceDao(): WorkspaceDao
+    abstract fun importJobDao(): ImportJobDao
+    abstract fun pendingSyncOpDao(): PendingSyncOpDao
+    abstract fun importMetadataDao(): ImportMetadataDao
 
     companion object {
         @Volatile
@@ -97,13 +210,101 @@ abstract class CasheroDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS import_jobs (
+                        userId TEXT NOT NULL,
+                        jobId TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(userId, jobId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO import_jobs (userId, jobId, payloadJson, updatedAt)
+                    SELECT userId, substr(recordId, 5), payloadJson, updatedAt
+                    FROM workspace_records
+                    WHERE collection = '${RecordCollections.STATEMENT_IMPORT_JOBS}'
+                      AND recordId LIKE 'job|%'
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM workspace_records
+                    WHERE collection = '${RecordCollections.STATEMENT_IMPORT_JOBS}'
+                      AND (recordId LIKE 'job|%' OR recordId LIKE 'chunk|%')
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_sync_ops (
+                        userId TEXT NOT NULL,
+                        opKey TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(userId, opKey)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO pending_sync_ops (userId, opKey, payloadJson, updatedAt)
+                    SELECT userId, recordId, payloadJson, updatedAt
+                    FROM workspace_records
+                    WHERE collection = '${RecordCollections.PENDING_SYNC_OPS}'
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM workspace_records
+                    WHERE collection = '${RecordCollections.PENDING_SYNC_OPS}'
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS import_metadata (
+                        userId TEXT NOT NULL,
+                        recordId TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(userId, recordId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO import_metadata (userId, recordId, payloadJson, updatedAt)
+                    SELECT userId, recordId, payloadJson, updatedAt
+                    FROM workspace_records
+                    WHERE collection = '${RecordCollections.STATEMENT_IMPORT_JOBS}'
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM workspace_records
+                    WHERE collection = '${RecordCollections.STATEMENT_IMPORT_JOBS}'
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): CasheroDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     CasheroDatabase::class.java,
                     "cashero_local.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

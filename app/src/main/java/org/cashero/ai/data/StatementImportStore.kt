@@ -5,9 +5,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -22,14 +24,66 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Durable local store for background statement import jobs, per-chunk checkpoints,
- * private staged files, and queued review results.
+ * Lightweight in-memory live progress bus for active statement imports.
+ * Allows parallel worker chunks to publish transient status updates without
+ * triggering SQLite writes on every chunk start.
+ */
+object StatementImportLiveBus {
+    private val liveJobs = MutableStateFlow<Map<String, StatementImportJob>>(emptyMap())
+
+    private fun key(userId: String, jobId: String): String = "${userId.trim().ifEmpty { GUEST_USER_ID }}|$jobId"
+
+    fun publish(userId: String, job: StatementImportJob) {
+        val k = key(userId, job.jobId)
+        liveJobs.update { current ->
+            val existing = current[k]
+            if (existing != null && existing.sameDisplayState(job)) {
+                current
+            } else {
+                current + (k to job)
+            }
+        }
+    }
+
+    fun clear(userId: String, jobId: String) {
+        val k = key(userId, jobId)
+        liveJobs.update { current ->
+            if (k !in current) current else current - k
+        }
+    }
+
+    fun clearForUser(userId: String) {
+        val prefix = "${userId.trim().ifEmpty { GUEST_USER_ID }}|"
+        liveJobs.update { current ->
+            current.filterKeys { !it.startsWith(prefix) }
+        }
+    }
+
+    fun observeForUser(userId: String): Flow<Map<String, StatementImportJob>> {
+        val prefix = "${userId.trim().ifEmpty { GUEST_USER_ID }}|"
+        return liveJobs
+            .map { map ->
+                map.entries
+                    .filter { it.key.startsWith(prefix) }
+                    .associate { it.value.jobId to it.value }
+            }
+            .distinctUntilChanged { oldMap, newMap ->
+                if (oldMap.size != newMap.size) return@distinctUntilChanged false
+                oldMap.all { (id, job) -> job.sameDisplayState(newMap[id]) }
+            }
+    }
+}
+
+/**
+ * Durable local store for background statement import jobs, file-based chunk checkpoints,
+ * private staged files, review queue items, import history, and saved sender rules.
  *
- * Uses [RecordCollections.STATEMENT_IMPORT_JOBS] which is excluded from the main
- * workspace ledger query so large import states never slow down Dashboard or History.
+ * Completely decoupled from `workspace_records` via dedicated `import_jobs` and
+ * `import_metadata` tables plus private JSON chunk files.
  */
 class StatementImportStore(
-    private val dao: WorkspaceDao,
+    private val metadataDao: ImportMetadataDao,
+    private val importJobDao: ImportJobDao,
     private val appContext: Context,
 ) {
     private val json = Json {
@@ -37,14 +91,34 @@ class StatementImportStore(
         encodeDefaults = true
     }
 
-    private fun jobKey(jobId: String): String = "job|$jobId"
-    private fun chunkKey(jobId: String, chunkIndex: Int): String = "chunk|$jobId|$chunkIndex"
     private fun reviewKey(jobId: String): String = "review|$jobId"
+    private fun importHistoryKey(batchId: String): String = "history|$batchId"
+    private fun senderRulesKey(): String = "rules|credit_senders"
 
     private fun safeUser(userId: String): String = userId.trim().ifEmpty { GUEST_USER_ID }
 
-    fun stagingDirForJob(jobId: String): File =
-        File(appContext.filesDir, "pending_imports/$jobId").apply { mkdirs() }
+    private fun sanitizeSegment(raw: String): String =
+        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+
+    fun stagingDirForJob(jobId: String): File {
+        val root = File(appContext.filesDir, "pending_imports")
+        val target = File(root, sanitizeSegment(jobId))
+        val canonicalRoot = root.canonicalFile
+        val canonicalTarget = target.canonicalFile
+        require(canonicalTarget.path.startsWith(canonicalRoot.path)) {
+            "Invalid import job directory."
+        }
+        return canonicalTarget.apply { mkdirs() }
+    }
+
+    private fun chunksDirForJob(jobId: String): File =
+        File(stagingDirForJob(jobId), "chunks").apply { mkdirs() }
+
+    private fun chunkFileFor(jobId: String, chunkIndex: Int): File {
+        val dir = chunksDirForJob(jobId)
+        val safeIdx = chunkIndex.coerceAtLeast(0)
+        return File(dir, "chunk_$safeIdx.json")
+    }
 
     suspend fun copyUrisToPrivateStorage(
         jobId: String,
@@ -107,22 +181,33 @@ class StatementImportStore(
     }
 
     fun observeJobs(userId: String): Flow<List<StatementImportJob>> =
-        dao.observeCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
+        importJobDao.observeJobs(safeUser(userId))
             .map { entities ->
-                entities.filter { it.recordId.startsWith("job|") }
+                entities
                     .mapNotNull { runCatching { json.decodeFromString<StatementImportJob>(it.payloadJson) }.getOrNull() }
                     .sortedByDescending { it.updatedAt }
             }
             .flowOn(Dispatchers.Default)
-            .distinctUntilChanged()
+            .distinctUntilChanged { oldList, newList ->
+                if (oldList.size != newList.size) return@distinctUntilChanged false
+                oldList.indices.all { i -> oldList[i].sameDisplayState(newList[i]) }
+            }
 
     fun observeActiveJob(userId: String): Flow<StatementImportJob?> =
-        observeJobs(userId).map { jobs -> jobs.firstOrNull { it.isActive } }.distinctUntilChanged()
+        observeJobs(userId)
+            .map { jobs -> jobs.firstOrNull { it.isActive } }
+            .distinctUntilChanged { oldJob, newJob ->
+                when {
+                    oldJob == null && newJob == null -> true
+                    oldJob == null || newJob == null -> false
+                    else -> oldJob.sameDisplayState(newJob)
+                }
+            }
 
     fun observeReviewQueue(userId: String): Flow<List<StatementReviewQueueItem>> =
-        dao.observeCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
+        metadataDao.observeByPrefix(safeUser(userId), "review|")
             .map { entities ->
-                entities.filter { it.recordId.startsWith("review|") }
+                entities
                     .mapNotNull { runCatching { json.decodeFromString<StatementReviewQueueItem>(it.payloadJson) }.getOrNull() }
                     .sortedByDescending { it.createdAt }
             }
@@ -130,62 +215,63 @@ class StatementImportStore(
             .distinctUntilChanged()
 
     suspend fun saveJob(userId: String, job: StatementImportJob) {
+        val user = safeUser(userId)
         val updated = job.copy(updatedAt = System.currentTimeMillis())
-        dao.upsertRecord(
-            WorkspaceRecordEntity(
-                userId = safeUser(userId),
-                collection = RecordCollections.STATEMENT_IMPORT_JOBS,
-                recordId = jobKey(job.jobId),
-                isDemo = false,
+        importJobDao.upsertJob(
+            ImportJobEntity(
+                userId = user,
+                jobId = job.jobId,
                 payloadJson = json.encodeToString(updated),
                 updatedAt = updated.updatedAt,
             )
         )
-    }
-
-    suspend fun getJob(userId: String, jobId: String): StatementImportJob? {
-        val all = dao.getRecordsByCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
-        val raw = all.firstOrNull { it.recordId == jobKey(jobId) }?.payloadJson ?: return null
-        return runCatching { json.decodeFromString<StatementImportJob>(raw) }.getOrNull()
-    }
-
-    suspend fun saveChunkResult(userId: String, payload: ImportChunkResultPayload) {
-        dao.upsertRecord(
-            WorkspaceRecordEntity(
-                userId = safeUser(userId),
-                collection = RecordCollections.STATEMENT_IMPORT_JOBS,
-                recordId = chunkKey(payload.jobId, payload.chunkIndex),
-                isDemo = false,
-                payloadJson = json.encodeToString(payload),
-                updatedAt = System.currentTimeMillis(),
-            )
-        )
-    }
-
-    suspend fun getChunkResults(userId: String, jobId: String): List<ImportChunkResultPayload> {
-        val prefix = "chunk|$jobId|"
-        val all = dao.getRecordsByCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
-        return all.filter { it.recordId.startsWith(prefix) }
-            .mapNotNull { runCatching { json.decodeFromString<ImportChunkResultPayload>(it.payloadJson) }.getOrNull() }
-            .sortedBy { it.chunkIndex }
-    }
-
-    suspend fun clearChunkResults(userId: String, jobId: String) {
-        val prefix = "chunk|$jobId|"
-        val user = safeUser(userId)
-        val all = dao.getRecordsByCollection(user, RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
-        all.filter { it.recordId.startsWith(prefix) }.forEach {
-            dao.deleteRecord(user, RecordCollections.STATEMENT_IMPORT_JOBS, it.recordId, false)
+        if (updated.isActive) {
+            StatementImportLiveBus.publish(user, updated)
+        } else {
+            StatementImportLiveBus.clear(user, updated.jobId)
         }
     }
 
+    suspend fun getJob(userId: String, jobId: String): StatementImportJob? {
+        val entity = importJobDao.getJob(safeUser(userId), jobId) ?: return null
+        return runCatching { json.decodeFromString<StatementImportJob>(entity.payloadJson) }.getOrNull()
+    }
+
+    suspend fun saveChunkResult(userId: String, payload: ImportChunkResultPayload) = withContext(Dispatchers.IO) {
+        val target = chunkFileFor(payload.jobId, payload.chunkIndex)
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        val encoded = json.encodeToString(payload)
+        tmp.writeText(encoded, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(encoded, Charsets.UTF_8)
+            runCatching { tmp.delete() }
+        }
+    }
+
+    suspend fun getChunkResults(userId: String, jobId: String): List<ImportChunkResultPayload> =
+        withContext(Dispatchers.IO) {
+            val dir = File(stagingDirForJob(jobId), "chunks")
+            if (dir.exists()) {
+                dir.listFiles { f -> f.isFile && f.name.startsWith("chunk_") && f.name.endsWith(".json") }
+                    .orEmpty()
+                    .mapNotNull { file ->
+                        runCatching {
+                            json.decodeFromString<ImportChunkResultPayload>(file.readText(Charsets.UTF_8))
+                        }.getOrNull()
+                    }
+                    .sortedBy { it.chunkIndex }
+            } else emptyList()
+        }
+
+    suspend fun clearChunkResults(userId: String, jobId: String) = withContext(Dispatchers.IO) {
+        runCatching { File(stagingDirForJob(jobId), "chunks").deleteRecursively() }
+    }
+
     suspend fun saveReviewItem(userId: String, item: StatementReviewQueueItem) {
-        dao.upsertRecord(
-            WorkspaceRecordEntity(
+        metadataDao.upsert(
+            ImportMetadataEntity(
                 userId = safeUser(userId),
-                collection = RecordCollections.STATEMENT_IMPORT_JOBS,
                 recordId = reviewKey(item.jobId),
-                isDemo = false,
                 payloadJson = json.encodeToString(item),
                 updatedAt = System.currentTimeMillis(),
             )
@@ -193,13 +279,12 @@ class StatementImportStore(
     }
 
     suspend fun getReviewItem(userId: String, jobId: String): StatementReviewQueueItem? {
-        val all = dao.getRecordsByCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
-        val raw = all.firstOrNull { it.recordId == reviewKey(jobId) }?.payloadJson ?: return null
+        val raw = metadataDao.getById(safeUser(userId), reviewKey(jobId))?.payloadJson ?: return null
         return runCatching { json.decodeFromString<StatementReviewQueueItem>(raw) }.getOrNull()
     }
 
     suspend fun deleteReviewItem(userId: String, jobId: String) {
-        dao.deleteRecord(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, reviewKey(jobId), false)
+        metadataDao.deleteById(safeUser(userId), reviewKey(jobId))
         deleteJobArtifacts(userId, jobId, deleteReview = false)
     }
 
@@ -208,22 +293,21 @@ class StatementImportStore(
         jobId: String,
         deleteReview: Boolean = false,
     ) = withContext(Dispatchers.IO) {
-        clearChunkResults(userId, jobId)
+        val user = safeUser(userId)
+        StatementImportLiveBus.clear(user, jobId)
+        clearChunkResults(user, jobId)
         if (deleteReview) {
-            dao.deleteRecord(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, reviewKey(jobId), false)
+            metadataDao.deleteById(user, reviewKey(jobId))
         }
-        runCatching { File(appContext.filesDir, "pending_imports/$jobId").deleteRecursively() }
+        runCatching { stagingDirForJob(jobId).deleteRecursively() }
     }
 
     suspend fun cleanupStagedFilesOnly(jobId: String) = withContext(Dispatchers.IO) {
-        runCatching { File(appContext.filesDir, "pending_imports/$jobId").deleteRecursively() }
+        runCatching { stagingDirForJob(jobId).deleteRecursively() }
     }
 
-    private fun senderRulesKey(): String = "rules|credit_senders"
-
     suspend fun getSenderRules(userId: String): Map<String, SavedSenderRule> {
-        val all = dao.getRecordsByCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
-        val raw = all.firstOrNull { it.recordId == senderRulesKey() }?.payloadJson ?: return emptyMap()
+        val raw = metadataDao.getById(safeUser(userId), senderRulesKey())?.payloadJson ?: return emptyMap()
         return runCatching {
             val list = json.decodeFromString<List<SavedSenderRule>>(raw)
             list.associateBy { it.senderKey }
@@ -235,12 +319,10 @@ class StatementImportStore(
             .filter { it.senderKey.isNotBlank() }
             .sortedByDescending { it.updatedAt }
             .take(StatementImportAnalyzer.MAX_SAVED_SENDER_RULES)
-        dao.upsertRecord(
-            WorkspaceRecordEntity(
+        metadataDao.upsert(
+            ImportMetadataEntity(
                 userId = safeUser(userId),
-                collection = RecordCollections.STATEMENT_IMPORT_JOBS,
                 recordId = senderRulesKey(),
-                isDemo = false,
                 payloadJson = json.encodeToString(capped),
                 updatedAt = System.currentTimeMillis(),
             )
@@ -248,10 +330,9 @@ class StatementImportStore(
     }
 
     fun observeSenderRules(userId: String): Flow<List<SavedSenderRule>> =
-        dao.observeCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
-            .map { entities ->
-                val raw = entities.firstOrNull { it.recordId == senderRulesKey() }?.payloadJson
-                    ?: return@map emptyList()
+        metadataDao.observeById(safeUser(userId), senderRulesKey())
+            .map { entity ->
+                val raw = entity?.payloadJson ?: return@map emptyList()
                 runCatching { json.decodeFromString<List<SavedSenderRule>>(raw) }
                     .getOrDefault(emptyList())
                     .sortedByDescending { it.updatedAt }
@@ -259,12 +340,10 @@ class StatementImportStore(
             .flowOn(Dispatchers.Default)
             .distinctUntilChanged()
 
-    private fun importHistoryKey(batchId: String): String = "history|$batchId"
-
     fun observeImportHistory(userId: String): Flow<List<ImportHistoryBatch>> =
-        dao.observeCollection(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
+        metadataDao.observeByPrefix(safeUser(userId), "history|")
             .map { entities ->
-                entities.filter { it.recordId.startsWith("history|") }
+                entities
                     .mapNotNull { runCatching { json.decodeFromString<ImportHistoryBatch>(it.payloadJson) }.getOrNull() }
                     .sortedByDescending { it.savedAtMs }
             }
@@ -273,28 +352,32 @@ class StatementImportStore(
 
     suspend fun saveImportHistoryBatch(userId: String, batch: ImportHistoryBatch) {
         val user = safeUser(userId)
-        dao.upsertRecord(
-            WorkspaceRecordEntity(
+        metadataDao.upsert(
+            ImportMetadataEntity(
                 userId = user,
-                collection = RecordCollections.STATEMENT_IMPORT_JOBS,
                 recordId = importHistoryKey(batch.batchId),
-                isDemo = false,
                 payloadJson = json.encodeToString(batch),
                 updatedAt = batch.savedAtMs,
             )
         )
         // Cap history to 50 most recent batches
-        val all = dao.getRecordsByCollection(user, RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
-            .filter { it.recordId.startsWith("history|") }
-            .sortedByDescending { it.updatedAt }
+        val all = metadataDao.getByPrefix(user, "history|")
         if (all.size > 50) {
             all.drop(50).forEach {
-                dao.deleteRecord(user, RecordCollections.STATEMENT_IMPORT_JOBS, it.recordId, false)
+                metadataDao.deleteById(user, it.recordId)
             }
         }
     }
 
     suspend fun deleteImportHistoryBatch(userId: String, batchId: String) {
-        dao.deleteRecord(safeUser(userId), RecordCollections.STATEMENT_IMPORT_JOBS, importHistoryKey(batchId), false)
+        metadataDao.deleteById(safeUser(userId), importHistoryKey(batchId))
+    }
+
+    suspend fun clearAllForUser(userId: String) = withContext(Dispatchers.IO) {
+        val user = safeUser(userId)
+        StatementImportLiveBus.clearForUser(user)
+        importJobDao.clearAllForUser(user)
+        metadataDao.clearForUser(user)
+        runCatching { File(appContext.filesDir, "pending_imports").deleteRecursively() }
     }
 }

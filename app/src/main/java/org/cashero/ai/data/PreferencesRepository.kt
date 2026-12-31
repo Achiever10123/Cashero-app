@@ -69,6 +69,11 @@ class PreferencesRepository(private val context: Context) {
         val TERMS_ACCEPTED_AT = longPreferencesKey("terms_accepted_at_millis")
         val TERMS_ACCEPTED_VERSION = stringPreferencesKey("terms_accepted_version")
         val HOME_GUIDE_DISMISSED = booleanPreferencesKey("home_guide_dismissed")
+        val AI_TONE = stringPreferencesKey("ai_tone")
+        val AI_PERSONAL_NOTE = stringPreferencesKey("ai_personal_note")
+        val AI_SHARE_INCOME = booleanPreferencesKey("ai_share_income")
+        val AI_SHARE_DEBTS = booleanPreferencesKey("ai_share_debts")
+        val AI_SHARE_INVOICES = booleanPreferencesKey("ai_share_invoices")
     }
 
     val guestMode: Flow<Boolean> = context.casheroDataStore.data.map { prefs ->
@@ -129,6 +134,11 @@ class PreferencesRepository(private val context: Context) {
             termsAcceptedAtMillis = prefs[Keys.TERMS_ACCEPTED_AT] ?: 0L,
             termsAcceptedVersion = prefs[Keys.TERMS_ACCEPTED_VERSION] ?: "",
             homeGuideDismissed = prefs[Keys.HOME_GUIDE_DISMISSED] ?: false,
+            aiTone = prefs[Keys.AI_TONE] ?: "friendly",
+            aiPersonalNote = prefs[Keys.AI_PERSONAL_NOTE] ?: "",
+            aiShareIncome = prefs[Keys.AI_SHARE_INCOME] ?: true,
+            aiShareDebts = prefs[Keys.AI_SHARE_DEBTS] ?: true,
+            aiShareInvoices = prefs[Keys.AI_SHARE_INVOICES] ?: true,
         )
     }
 
@@ -267,6 +277,24 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setHomeGuideDismissed(dismissed: Boolean) {
         context.casheroDataStore.edit {
             it[Keys.HOME_GUIDE_DISMISSED] = dismissed
+        }
+    }
+
+    suspend fun updateAiPreferences(
+        tone: String,
+        personalNote: String,
+        shareIncome: Boolean,
+        shareDebts: Boolean,
+        shareInvoices: Boolean,
+    ) {
+        val safeTone = org.cashero.ai.domain.AiTone.fromId(tone).id
+        val safeNote = org.cashero.ai.domain.AiPersonalization.sanitizeAiNote(personalNote)
+        context.casheroDataStore.edit {
+            it[Keys.AI_TONE] = safeTone
+            it[Keys.AI_PERSONAL_NOTE] = safeNote
+            it[Keys.AI_SHARE_INCOME] = shareIncome
+            it[Keys.AI_SHARE_DEBTS] = shareDebts
+            it[Keys.AI_SHARE_INVOICES] = shareInvoices
         }
     }
 

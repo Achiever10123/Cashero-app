@@ -22,6 +22,7 @@ import org.cashero.ai.data.GeminiAiService
 import org.cashero.ai.data.NotificationHelper
 import org.cashero.ai.data.PdfStatementParser
 import org.cashero.ai.data.PdfTextExtractor
+import org.cashero.ai.data.StatementImportLiveBus
 import org.cashero.ai.data.StatementImportStore
 import org.cashero.ai.domain.Expense
 import org.cashero.ai.domain.ImportChunkMode
@@ -58,7 +59,11 @@ class StatementImportWorker(
         if (jobId.isBlank()) return Result.failure()
 
         val app = applicationContext as? CasheroApplication ?: return Result.failure()
-        val store = StatementImportStore(app.database.workspaceDao(), applicationContext)
+        val store = StatementImportStore(
+            metadataDao = app.database.importMetadataDao(),
+            importJobDao = app.database.importJobDao(),
+            appContext = applicationContext,
+        )
         val job = store.getJob(userId, jobId) ?: return Result.failure()
 
         if (job.cancelRequested || job.status == StatementImportStatus.CANCELLED) {
@@ -547,13 +552,15 @@ class StatementImportWorker(
                             }
                             currentJob = currentJob.copy(
                                 chunks = updatedChunks,
+                                isHidden = latest.isHidden,
+                                stopAndReviewRequested = latest.stopAndReviewRequested,
                                 statusMessage = if (chunk.mode == ImportChunkMode.IMAGE_AI) {
                                     "Analyzing scanned ${chunk.label.lowercase()} (${currentJob.completedChunks + currentJob.failedChunks + 1}/${currentJob.totalChunks})..."
                                 } else {
                                     "Reading ${chunk.label.lowercase()} (${currentJob.completedChunks + currentJob.failedChunks + 1}/${currentJob.totalChunks})..."
                                 },
                             )
-                            store.saveJob(userId, currentJob)
+                            StatementImportLiveBus.publish(userId, currentJob)
                         }
 
                         val startMs = System.currentTimeMillis()

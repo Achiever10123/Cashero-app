@@ -375,6 +375,7 @@ data class AssistantMessage(
     val pendingAction: PendingAssistantAction? = null,
     val actionApplied: Boolean = false,
     val actionDismissed: Boolean = false,
+    val followUpSuggestions: List<String> = emptyList(),
 )
 
 @Serializable
@@ -471,6 +472,11 @@ data class UserSettings(
     val termsAcceptedAtMillis: Long = 0L,
     val termsAcceptedVersion: String = "",
     val homeGuideDismissed: Boolean = false,
+    val aiTone: String = "friendly",
+    val aiPersonalNote: String = "",
+    val aiShareIncome: Boolean = true,
+    val aiShareDebts: Boolean = true,
+    val aiShareInvoices: Boolean = true,
 )
 
 data class WorkspaceData(

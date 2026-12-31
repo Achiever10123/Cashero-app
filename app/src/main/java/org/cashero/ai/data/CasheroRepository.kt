@@ -25,13 +25,14 @@ import org.cashero.ai.domain.WorkspaceData
 
 class CasheroRepository(
     private val dao: WorkspaceDao,
+    private val syncOpDao: PendingSyncOpDao,
     private val userId: String = GUEST_USER_ID,
 ) {
     private val safeUserId: String = userId.trim().ifEmpty { GUEST_USER_ID }
 
     fun forUser(targetUserId: String): CasheroRepository {
         val cleaned = targetUserId.trim().ifEmpty { GUEST_USER_ID }
-        return if (cleaned == safeUserId) this else CasheroRepository(dao, cleaned)
+        return if (cleaned == safeUserId) this else CasheroRepository(dao, syncOpDao, cleaned)
     }
 
     private val json = Json {
@@ -199,8 +200,6 @@ class CasheroRepository(
     suspend fun replaceSyncedWorkspace(data: WorkspaceData, includeExtrasFromData: Boolean = false) {
         val localMessages = dao.getRecordsByCollection(safeUserId, RecordCollections.ASSISTANT_MESSAGES, isDemo = false)
         val localNotifs = dao.getRecordsByCollection(safeUserId, RecordCollections.NOTIFICATIONS, isDemo = false)
-        val pendingOps = dao.getRecordsByCollection(safeUserId, RecordCollections.PENDING_SYNC_OPS, isDemo = false)
-        val importJobs = dao.getRecordsByCollection(safeUserId, RecordCollections.STATEMENT_IMPORT_JOBS, isDemo = false)
         dao.clearWorkspace(safeUserId, isDemo = false)
         val entities = buildList {
             data.expenses.forEach { add(entity(RecordCollections.EXPENSES, it.id, false, json.encodeToString(it))) }
@@ -235,8 +234,6 @@ class CasheroRepository(
                 data.notifications.forEach { add(entity(RecordCollections.NOTIFICATIONS, it.id, false, json.encodeToString(it))) }
                 localNotifs.filter { it.recordId !in dataNotifIds }.forEach { add(it) }
             }
-            addAll(pendingOps)
-            addAll(importJobs)
         }
         if (entities.isNotEmpty()) dao.upsertAll(entities)
     }
@@ -245,27 +242,39 @@ class CasheroRepository(
         if (op.action == PendingSyncOp.ACTION_CLEAR) {
             // Drop any earlier individual ops for the same collection
             val existing = getPendingSyncOps().filter { it.collection == op.collection && it.key != op.key }
-            existing.forEach { dao.deleteRecord(safeUserId, RecordCollections.PENDING_SYNC_OPS, it.key, false) }
+            existing.forEach { syncOpDao.delete(safeUserId, it.key) }
         }
-        dao.upsertRecord(entity(RecordCollections.PENDING_SYNC_OPS, op.key, false, json.encodeToString(op)))
+        syncOpDao.upsert(
+            PendingSyncOpEntity(
+                userId = safeUserId,
+                opKey = op.key,
+                payloadJson = json.encodeToString(op),
+                updatedAt = op.updatedAt,
+            )
+        )
     }
 
     suspend fun removePendingSyncOp(collection: String, docId: String) {
-        dao.deleteRecord(safeUserId, RecordCollections.PENDING_SYNC_OPS, "$collection|$docId", false)
+        syncOpDao.delete(safeUserId, "$collection|$docId")
     }
 
     suspend fun getPendingSyncOps(): List<PendingSyncOp> {
-        val raw = dao.getRecordsByCollection(safeUserId, RecordCollections.PENDING_SYNC_OPS, isDemo = false)
-        return decodeList<PendingSyncOp>(raw).sortedBy { it.updatedAt }
+        val raw = syncOpDao.getAll(safeUserId)
+        return raw.mapNotNull { entity ->
+            runCatching { json.decodeFromString<PendingSyncOp>(entity.payloadJson) }.getOrNull()
+        }.sortedBy { it.updatedAt }
     }
 
     suspend fun clearPendingSyncOps() {
-        dao.clearCollection(safeUserId, RecordCollections.PENDING_SYNC_OPS, isDemo = false)
+        syncOpDao.clearForUser(safeUserId)
     }
 
     suspend fun clearWorkspace(isDemo: Boolean) = dao.clearWorkspace(safeUserId, isDemo)
 
-    suspend fun clearAllForCurrentUser() = dao.clearAllForUser(safeUserId)
+    suspend fun clearAllForCurrentUser() {
+        dao.clearAllForUser(safeUserId)
+        syncOpDao.clearForUser(safeUserId)
+    }
 
     suspend fun hasAnyRecords(isDemo: Boolean): Boolean =
         dao.getRecordsByCollection(safeUserId, RecordCollections.EXPENSES, isDemo).isNotEmpty() ||
